@@ -6248,6 +6248,14 @@ function trainingReportModel(range) {
     match: exerciseNamesMatch,
     display: originalExerciseDisplayName,
     split: split => split && state.workoutTemplates?.[split] ? splitTitle(split) : "",
+    today: todayKey(),
+    increment: SMART_WEIGHT_INCREMENT_KG,
+    targets: (log, session) => {
+      if (log.targets?.length) return { targets: workingSetTargets(log), source: "saved" };
+      const split = splitKeyFromWorkout(session, session.date, state.workoutTemplates, state.weeklyPlan);
+      const template = state.workoutTemplates?.[split]?.exercises?.find(exercise => exerciseNamesMatch(exercise.name, log.name));
+      return { targets: template?.targets?.length ? workingSetTargets(template) : [], source: "current" };
+    },
   });
 }
 function renderTrainingReport(force = false) {
@@ -6269,7 +6277,7 @@ function renderTrainingReport(force = false) {
     if (force || $("#training-report-panel").open) {
       const model = trainingReportModel(range);
       const width = Math.max(260, (host.clientWidth || 392) - 32);
-      host.innerHTML = TrainingReport.preview(model, { ...trainingReportView, width });
+      host.innerHTML = TrainingReport.preview(model, { ...trainingReportView, width, graphMode: form.elements.graphStyle.value });
     } else host.replaceChildren();
   } catch (error) {
     $("#training-report-range").textContent = error.message;
@@ -6300,17 +6308,11 @@ async function exportTrainingReport(event) {
   try {
     const range = trainingReportRange();
     const model = trainingReportModel(range);
-    const summary = weeklyReportData(range.days);
-    summary.doses = summary.doses.map(dose => ({ ...dose, reportName: dose.peptideName || compoundName(dose.peptideId), reportTiming: timingLabel(dose.timing) }));
-    summary.daily = range.days.map(date => ({
-      date, ...totals(mealsForDate(date)),
-      workouts: model.sessions.filter(s => s.date === date).length,
-      weight: weightValue(weightEntriesForDate(date)[0]),
-    }));
     trainingReportBusy = true; button.disabled = true;
     status.textContent = "Preparing your PDF report...";
     await loadTrainingReportLibrary();
-    const blob = await TrainingReport.pdf(model, summary, window.JustTrainReportLogo, window.PDFLib);
+    const form = $("#training-report-form");
+    const blob = await TrainingReport.pdf(model, window.JustTrainReportLogo, window.PDFLib, { graphMode: form.elements.graphStyle.value, includeSets: form.elements.includeSets.checked });
     downloadBlob(`${BACKUP_PREFIX}-training-report-${range.mode}-${range.start}-to-${range.end}.pdf`, blob);
     status.textContent = "Report downloaded. Check Downloads on your phone.";
     flashSaved(button);

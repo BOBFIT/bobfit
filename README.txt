@@ -1,16 +1,24 @@
 Just.Train website
 
-Training reports (update 137):
+Training reports (update 139):
 Settings > Training Report offers Daily, Weekly (Monday-Sunday), Monthly and
-Custom dates. The report-sheet preview includes weekly volume by workout split,
-paired weight/reps charts for every exercise, and a front/back primary-muscle
+Custom dates. The Performance Brief includes weekly stacked volume by split,
+paired weight/reps trends for every exercise, and a front/back primary-muscle
 working-set heat map. Darker red means more completed sets in the selected period.
-The PDF includes all exercises and recorded set parts, nutrition averages,
-daily totals, weight, and a weekly score for weekly reports. Dosage statistics
-and history are only included for accounts with peptide access.
+The PDF is workout-only: weekly progress, muscle focus, every exercise and
+recorded set parts. Nutrition, body-tracking, dosage and mixed adherence pages
+are no longer included. Their saved data and app features are unchanged.
 The report uses saved sessions and in-progress workout logs. Grouped sets count
 once; all parts contribute to volume. Warm-ups and unfinished sets do not count
-as completed working sets. Graphs show the first part of grouped sets.
+as completed working sets. Trends pair weight and reps from a completed straight
+set; grouped work remains in the exact set log. Compare sessions shows three
+sessions at a time and plots the first part of grouped sets. The full set log
+can be excluded from the PDF for a shorter summary.
+Training review highlights direct-muscle coverage and target-set gaps across
+recorded sessions. It prefers saved session targets and labels current-plan
+references for older imports. Missing entries are not assumed to be missed work.
+Load suggestions require two comparable completed sessions with saved targets.
+Suggestions are conditional and never change your plan, weights or saved data.
 Long reports paginate charts and legends instead of shrinking the text.
 The PDF library is bundled locally (pdf-lib 1.17.1, MIT license in vendor/).
 Upload the entire folder, including vendor/ and assets/, when updating the site.

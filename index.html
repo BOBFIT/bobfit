@@ -11,8 +11,8 @@
     <link rel="icon" href="assets/logo.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="assets/icon.png" />
     <link rel="manifest" href="manifest.webmanifest" />
-    <link rel="stylesheet" href="styles.css?v=137" />
-    <link rel="stylesheet" href="training-report.css?v=137" />
+    <link rel="stylesheet" href="styles.css?v=138" />
+    <link rel="stylesheet" href="training-report.css?v=138" />
   </head>
   <body class="auth-locked">
     <section id="auth-gate" class="auth-gate" aria-live="polite">
@@ -533,7 +533,7 @@
         </details>
         <details class="panel drop-panel" id="training-report-panel">
           <summary class="drop-summary">
-            <span><strong>Training Report</strong><small>Progress, exercise graphs, muscle focus and daily averages</small></span>
+            <span><strong>Training Report</strong><small>Workouts, exercise progress and muscle focus</small></span>
             <span class="drop-pill">Report</span>
           </summary>
           <div class="drop-body tr-controls">
@@ -551,6 +551,11 @@
                 <label data-report-date="to" hidden>To<input name="to" type="date" disabled required></label>
               </div>
               <p id="training-report-range" class="tr-range"></p>
+              <fieldset class="tr-period tr-graph-mode"><legend>Exercise graphs</legend>
+                <label><input type="radio" name="graphStyle" value="trend" checked><span>Progress over time</span></label>
+                <label><input type="radio" name="graphStyle" value="compare"><span>Compare sessions</span></label>
+              </fieldset>
+              <label class="tr-option"><input type="checkbox" name="includeSets" checked>Include full set log</label>
               <button id="weekly-report-button" class="primary wide-button" type="submit">Download PDF report</button>
               <p id="training-report-status" class="import-status" role="status" aria-live="polite"></p>
             </form>
@@ -587,9 +592,9 @@
       </button>
     </nav>
 
-    <script src="workout-flow.js?v=137"></script>
-    <script src="training-report.js?v=137"></script>
-    <script src="app.js?v=137"></script>
+    <script src="workout-flow.js?v=138"></script>
+    <script src="training-report.js?v=138"></script>
+    <script src="app.js?v=138"></script>
     <script>
       if ("serviceWorker" in navigator) {
         window.addEventListener("load", () => navigator.serviceWorker.register("./service-worker.js").catch(() => {}));
