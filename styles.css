@@ -5147,3 +5147,38 @@ body.rest-timer-done::before {
     height: 20px;
   }
 }
+
+/* Compact working-set rows share the same layout in standard and focus views. */
+.exercise-log .workout-set-table { width:100%; table-layout:fixed; border-collapse:collapse; margin:12px 0 0; font-size:13px; }
+.workout-set-table th, .workout-set-table td { padding:8px 6px; text-align:left; vertical-align:middle; overflow-wrap:anywhere; border-bottom:1px solid var(--border); }
+.workout-set-table thead th { color:var(--muted); font-size:11px; font-weight:600; }
+.workout-set-table th:first-child { width:38px; }
+.workout-set-table th:nth-child(2) { width:40%; }
+.workout-set-table .set-row-edit { width:100%; min-height:44px; height:auto; padding:6px 8px; border:1px solid transparent; border-radius:6px; background:transparent; color:var(--ink); font-size:13px; line-height:1.45; text-align:left; white-space:normal; box-shadow:none; }
+.workout-set-table .set-row-edit:hover, .workout-set-table .set-row-edit:focus-visible, .workout-set-table .set-row-edit[aria-expanded=true] { background:var(--surface-soft); border-color:var(--primary); }
+.workout-set-table .set-row-edit small { display:block; color:var(--amber); font-size:11px; }
+.workout-set-table .set-complete th { color:var(--green); }
+.workout-set-table .set-partial th { color:var(--amber); }
+.workout-set-table .not-logged { color:var(--muted); font-size:12px; }
+.exercise-log .set-guide-hint { display:flex; flex-wrap:wrap; gap:4px 12px; padding:10px 0; border-bottom:1px solid var(--border); font-size:12px; line-height:1.5; color:var(--muted); }
+.set-guide-hint strong { color:var(--primary-dark); text-transform:capitalize; }
+.exercise-log .set-inline-editor { padding:8px 0 12px; }
+.exercise-log .set-edit-fields { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:8px; margin:0 0 10px; }
+.set-edit-fields > span { grid-column:1/-1; color:var(--muted); font-size:12px; }
+.exercise-log .set-edit-fields label { display:grid; gap:4px; min-width:0; font-size:11px; }
+.exercise-log .set-edit-fields input { width:100%; min-width:0; min-height:44px; padding:8px; border-radius:6px; font-size:16px; }
+.exercise-log .set-edit-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.exercise-log .set-edit-actions button { flex:1 1 60px; width:auto; min-height:44px; padding:8px; border-radius:6px; font-size:12px; }
+.set-inline-editor .set-edit-error { color:var(--red); font-size:12px; }
+
+.export-data-form { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; padding:0 0 18px; margin:0 0 18px; border-bottom:1px solid var(--border); }
+.export-data-form label { display:grid; gap:6px; min-width:0; font-size:14px; }
+.export-data-form input, .export-data-form select { width:100%; min-width:0; min-height:44px; font-size:16px; }
+.export-range-fields { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; }
+.export-range-fields[hidden] { display:none; }
+.export-date-pair { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.export-range-summary { color:var(--muted); font-size:14px; line-height:1.5; overflow-wrap:anywhere; }
+.export-range-summary.error { color:var(--red); }
+.export-data-form .import-status:empty { display:none; }
+@media(max-width:380px) { .export-date-pair { grid-template-columns:minmax(0,1fr); } }
+

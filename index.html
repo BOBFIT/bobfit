@@ -11,7 +11,8 @@
     <link rel="icon" href="assets/logo.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="assets/icon.png" />
     <link rel="manifest" href="manifest.webmanifest" />
-    <link rel="stylesheet" href="styles.css?v=134" />
+    <link rel="stylesheet" href="styles.css?v=137" />
+    <link rel="stylesheet" href="training-report.css?v=137" />
   </head>
   <body class="auth-locked">
     <section id="auth-gate" class="auth-gate" aria-live="polite">
@@ -487,13 +488,36 @@
         </details>
         <details class="panel drop-panel">
           <summary class="drop-summary">
-            <span><strong>Backup &amp; Restore</strong><small>Import old Replit/Just.Train data or download a backup</small></span>
+            <span><strong>Backup &amp; Restore</strong><small>Export data or restore a full backup</small></span>
             <span class="drop-pill">Data</span>
           </summary>
           <div class="drop-body">
+            <form id="export-data-form" class="export-data-form">
+              <label>Export period
+                <select id="export-period" name="period">
+                  <option value="all">All time (full backup)</option>
+                  <option value="weekly">Weekly (Monday-Sunday)</option>
+                  <option value="year">Year</option>
+                  <option value="custom">Custom dates</option>
+                </select>
+              </label>
+              <div id="export-week-fields" class="export-range-fields" hidden>
+                <label>Week containing<input id="export-week-date" name="weekDate" type="date" required disabled /></label>
+              </div>
+              <div id="export-year-fields" class="export-range-fields" hidden>
+                <label>Year<input id="export-year" name="year" type="number" min="1900" max="9998" step="1" inputmode="numeric" required disabled /></label>
+              </div>
+              <div id="export-custom-fields" class="export-range-fields export-date-pair" hidden>
+                <label>From<input id="export-from" name="from" type="date" required disabled /></label>
+                <label>To<input id="export-to" name="to" type="date" required disabled /></label>
+              </div>
+              <div id="export-range-summary" class="export-range-summary" aria-live="polite"></div>
+              <button id="export-data-button" class="primary wide-button" type="submit">Export data</button>
+              <div id="export-data-status" class="import-status" role="status"></div>
+            </form>
             <div class="quick-grid">
               <button id="import-button" class="secondary" type="button">Import file</button>
-              <button id="backup-button" class="secondary" type="button">Download backup</button>
+              <button id="backup-button" class="secondary" type="button">Full backup</button>
             </div>
             <label class="wide file-import-card">Choose backup file
               <input id="import-file" type="file" />
@@ -507,13 +531,30 @@
             <pre id="data-summary" class="summary"></pre>
           </div>
         </details>
-        <details class="panel drop-panel">
+        <details class="panel drop-panel" id="training-report-panel">
           <summary class="drop-summary">
-            <span><strong>Weekly Report</strong><small>PDF with workouts, meals, averages, weight and adherence</small></span>
+            <span><strong>Training Report</strong><small>Progress, exercise graphs, muscle focus and daily averages</small></span>
             <span class="drop-pill">Report</span>
           </summary>
-          <div class="drop-body">
-            <button id="weekly-report-button" class="primary wide-button" type="button">Download weekly PDF</button>
+          <div class="drop-body tr-controls">
+            <form id="training-report-form">
+              <fieldset class="tr-period"><legend>Report period</legend>
+                <label><input type="radio" name="period" value="daily"><span>Daily</span></label>
+                <label><input type="radio" name="period" value="weekly" checked><span>Weekly</span></label>
+                <label><input type="radio" name="period" value="monthly"><span>Monthly</span></label>
+                <label><input type="radio" name="period" value="custom"><span>Custom</span></label>
+              </fieldset>
+              <div class="tr-date-fields">
+                <label data-report-date="date"><span id="report-date-label">Week containing</span><input name="date" type="date" required></label>
+                <label data-report-date="month" hidden>Month<input name="month" type="month" disabled required></label>
+                <label data-report-date="from" hidden>From<input name="from" type="date" disabled required></label>
+                <label data-report-date="to" hidden>To<input name="to" type="date" disabled required></label>
+              </div>
+              <p id="training-report-range" class="tr-range"></p>
+              <button id="weekly-report-button" class="primary wide-button" type="submit">Download PDF report</button>
+              <p id="training-report-status" class="import-status" role="status" aria-live="polite"></p>
+            </form>
+            <div id="training-report-preview"></div>
           </div>
         </details>
       </section>
@@ -546,7 +587,9 @@
       </button>
     </nav>
 
-    <script src="app.js?v=134"></script>
+    <script src="workout-flow.js?v=137"></script>
+    <script src="training-report.js?v=137"></script>
+    <script src="app.js?v=137"></script>
     <script>
       if ("serviceWorker" in navigator) {
         window.addEventListener("load", () => navigator.serviceWorker.register("./service-worker.js").catch(() => {}));

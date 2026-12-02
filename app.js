@@ -527,6 +527,7 @@ let lastSaveTrigger = null;
 let lastSaveTriggerAt = 0;
 let appToastTimer = 0;
 let undoToastAction = null;
+let editingWorkoutSetId = "";
 let undoToastTimer = 0;
 let restTimerEndAt = 0;
 let restTimerStartedAt = 0;
@@ -709,6 +710,7 @@ function normalizeExerciseLog(log, index = 0) {
   const name = motraExerciseName(log.name || log.title || `Exercise ${index + 1}`);
   const targets = Array.isArray(log.targets) ? expandStoredTargets(log.targets) : deriveTargets(name, log.notes || "");
   return {
+    ...log,
     exerciseId: String(log.exerciseId || log.id || `ex-${exerciseMatchKey(name)}`),
     name,
     notes: String(log.notes || ""),
@@ -738,6 +740,7 @@ function legacyExerciseToLog(exercise, index = 0) {
 function normalizeLoggedSet(set) {
   if (!set || typeof set !== "object") return null;
   return {
+    ...set,
     id: String(set.id || uid()),
     reps: num(set.reps),
     weightKg: rawNum(set.weightKg),
@@ -1065,7 +1068,9 @@ function targetLabel(text, index) {
   return "";
 }
 function nextTargetId(targets = [], sets = []) {
-  const used = new Set((sets || []).map((set) => set.targetId).filter(Boolean));
+  const partial = (sets || []).find(set => set.complete === false);
+  if (partial && targets.some(target => target.id === partial.targetId)) return partial.targetId;
+  const used = new Set((sets || []).filter(set => set.complete !== false).map((set) => set.targetId).filter(Boolean));
   return targets.find((item) => !used.has(item.id))?.id || targets[0]?.id || "";
 }
 function targetOptionsHtml(targets = [], selectedId = "") {
@@ -1109,18 +1114,15 @@ function targetCountsAsSet(target, hasExplicitSets = false) {
   return setRepPattern.test(combined) || repRangePattern.test(combined) || /\b(cluster|rest-pause|rest pause|drop set|drop)\b/i.test(combined);
 }
 function plannedSetCount(log) {
-  const targets = log?.targets || [];
-  const explicitCount = targets.filter(isExplicitSetTarget).length;
-  const extraCount = targets.filter((target) => !isExplicitSetTarget(target) && targetCountsAsSet(target, explicitCount > 0)).length;
-  return Math.max(1, explicitCount + extraCount);
+  return workingSetTargets(log || {}).length;
 }
 function loggedSetCount(log) {
-  return (log?.sets || []).filter((set) => num(set.reps) || rawNum(set.weightKg)).length;
+  return (log?.sets || []).filter((set) => set.complete !== false && (num(set.reps) || rawNum(set.weightKg))).length;
 }
 function exerciseLogStatus(log) {
   const required = plannedSetCount(log);
   const logged = loggedSetCount(log);
-  const status = logged <= 0 ? "empty" : logged >= required ? "complete" : "partial";
+  const status = logged >= required ? "complete" : logged > 0 || log?.sets?.some(set => set.sections?.length) ? "partial" : "empty";
   const label = status === "complete" ? `${required}/${required} done` : `${Math.min(logged, required)}/${required} sets`;
   return { required, logged, status, label };
 }
@@ -2454,7 +2456,90 @@ function ensureDraft(split = selectedSplit()) {
     };
   });
   state.workoutDrafts[key] = draft;
+  prepareSupersets(draft.exerciseLogs);
   return draft;
+}
+function workingSetTargets(log) {
+  const targets = log.targets || [];
+  const explicit = targets.some(isExplicitSetTarget);
+  const paired = /superset\s+(?:w\/|with)/i.test(log.name || "");
+  const working = targets.filter(target => targetCountsAsSet(target, explicit) && !(paired && explicit && /^superset\s+with/i.test(target.details || ""))).map(target => {
+    if (!/^Technique\b|^Rest-pause$/i.test(target.label)) return target;
+    const range = (target.details || "").match(/^(\d+\s*[-/]\s*\d+|\d+)\b/);
+    return range ? { ...target, label: `${range[1]} reps${/rest[ -]pause/i.test(target.details) ? " rest-pause" : ""}` } : target;
+  });
+  return working.length ? working : [targets[0] || { id: "", label: "Working set", details: "" }];
+}
+function prepareSupersets(logs) {
+  for (const log of logs) { delete log.supersetWith; }
+  for (const log of logs) {
+    if (/superset\s+(?:w\/|with)/i.test(log.name)) continue;
+    const pairName = (log.notes || "").match(/superset with\s+(.+?)(?:\s+to failure|[.;]|$)/i)?.[1];
+    if (!pairName) continue;
+    const partner = logs.find(other => other !== log && exerciseNamesMatch(pairName, other.name));
+    if (!partner || log.supersetWith || partner.supersetWith) continue;
+    log.supersetWith = partner.exerciseId;
+    partner.supersetWith = log.exerciseId;
+    if (plannedSetCount(partner) === 1 && /to failure/i.test(partner.notes) && plannedSetCount(log) > 1) {
+      const base = partner.targets?.[0] || { id: `${partner.exerciseId}-failure`, label: "To failure", details: partner.notes };
+      partner.targets = Array.from({ length: plannedSetCount(log) }, (_, i) => ({ ...base, id: i ? `${base.id}-round-${i + 1}` : base.id, label: `Set ${i + 1}: to failure` }));
+    }
+  }
+}
+function nextGuidedExercise(logs, current) {
+  const partner = logs.find(log => log.exerciseId === current.supersetWith);
+  if (partner && exerciseLogStatus(partner).status !== "complete" && (loggedSetCount(partner) <= loggedSetCount(current) || exerciseLogStatus(current).status === "complete")) return partner;
+  return exerciseLogStatus(current).status === "complete" ? nextExerciseAfter(logs, current.exerciseId) : current;
+}
+function activeSetGuide(log, target) {
+  const partial = (log.sets || []).find(set => set.targetId === target?.id && set.complete === false);
+  const guide = partial?.guide || WorkoutFlow.guide(log, target);
+  const index = partial?.sections?.length || 0;
+  return guide ? { guide, index, step: guide.steps[index], partial } : null;
+}
+function guideHintHtml(log, target) {
+  const current = activeSetGuide(log, target);
+  if (current) return `<div class="set-guide-hint"><strong>${escapeHtml(current.guide.kind)}: part ${current.index + 1}/${current.guide.steps.length}</strong><span>${escapeHtml(current.step?.name || "")} ${escapeHtml(current.step?.label || "")}${current.step?.restSeconds ? ` / ${current.step.restSeconds}s break` : ""}</span></div>`;
+  return log.supersetWith ? `<div class="set-guide-hint"><strong>Superset</strong><span>Round ${loggedSetCount(log) + 1}</span></div>` : "";
+}
+function workoutSetEditorHtml(log, set) {
+  const parts = set.sections?.length ? set.sections : [set];
+  return `<div class="set-inline-editor" data-set-editor="${escapeHtml(set.id)}">
+    ${parts.map((part, i) => `<div class="set-edit-fields" data-edit-part="${i}">${parts.length > 1 ? `<span>${escapeHtml(part.name && part.name !== log.name ? part.name : `Part ${i + 1}`)}</span>` : ""}<label>Weight kg<input data-edit-weight type="number" min="0" max="2000" step="any" inputmode="decimal" value="${escapeHtml(part.weightKg)}"></label><label>Reps<input data-edit-reps type="number" min="1" max="1000" step="1" inputmode="numeric" value="${escapeHtml(part.reps)}"></label></div>`).join("")}
+    <p class="set-edit-error" role="alert" hidden></p>
+    <div class="set-edit-actions"><button class="primary" data-save-set-edit="${escapeHtml(set.id)}" data-exercise-id="${escapeHtml(log.exerciseId)}" type="button">Save</button><button class="secondary" data-cancel-set-edit type="button">Cancel</button><button class="danger-button" data-delete-set="${escapeHtml(set.id)}" data-exercise-id="${escapeHtml(log.exerciseId)}" type="button">Delete</button></div>
+  </div>`;
+}
+function setRowResult(set) {
+  if (set.sections?.length) {
+    const first = set.sections[0];
+    if (set.sections.every(part => part.weightKg === first.weightKg && part.name === first.name)) {
+      if (set.sections.every(part => part.reps === first.reps)) return `${fmtWeight(first.weightKg)}kg x ${fmt(first.reps)} / ${set.sections.length} parts`;
+      return `${fmtWeight(first.weightKg)}kg x ${set.sections.map(part => fmt(part.reps)).join("/")}`;
+    }
+    return set.sections.map(part => `${fmtWeight(part.weightKg)}kg x ${fmt(part.reps)}`).join(" + ");
+  }
+  return `${fmtWeight(set.weightKg)}kg x ${fmt(set.reps)}`;
+}
+function workoutSetRowsHtml(log) {
+  const unused = [...(log.sets || [])];
+  const targets = workingSetTargets(log);
+  const rows = targets.map(target => {
+    let index = unused.findIndex(set => set.targetId === target.id);
+    if (index < 0) index = unused.findIndex(set => !targets.some(item => item.id === set.targetId));
+    return { target, set: index >= 0 ? unused.splice(index, 1)[0] : null };
+  });
+  rows.push(...unused.map(set => ({ target: { label: set.targetLabel }, set })));
+  return `<table class="workout-set-table"><thead><tr><th scope="col">Set</th><th scope="col">Target</th><th scope="col">Logged</th></tr></thead><tbody>${rows.map(({ target, set }, i) => `<tr class="${set ? set.complete === false ? "set-partial" : "set-complete" : "set-unlogged"}"><th scope="row">${i + 1}</th><td>${escapeHtml((target.label || "Working set").replace(/^Set\s*\d+\s*:\s*/i, ""))}</td><td>${set ? `<button class="set-row-edit" data-edit-set="${escapeHtml(set.id)}" data-exercise-id="${escapeHtml(log.exerciseId)}" type="button" aria-expanded="${editingWorkoutSetId === set.id}" aria-label="Edit set ${i + 1}: ${escapeHtml(setRowResult(set))}">${escapeHtml(setRowResult(set))}${set.complete === false ? `<small>${set.sections.length}/${set.guide.steps.length} parts logged</small>` : ""}</button>` : `<span class="not-logged">Not logged</span>`}</td></tr>${set && editingWorkoutSetId === set.id ? `<tr><td colspan="3">${workoutSetEditorHtml(log, set)}</td></tr>` : ""}`).join("")}</tbody></table>`;
+}
+function workoutSetEditing() { return Boolean(editingWorkoutSetId); }
+function setEntryGuideHtml(log) {
+  const targets = workingSetTargets(log);
+  return `<div data-set-guide>${guideHintHtml(log, getTarget(targets, nextTargetId(targets, log.sets)))}</div>`;
+}
+function setEntryButtonText(log) {
+  const targets = workingSetTargets(log);
+  return activeSetGuide(log, getTarget(targets, nextTargetId(targets, log.sets))) ? "Log part" : "Add set";
 }
 function workoutProgressData(logs = []) {
   const total = logs.length;
@@ -2479,12 +2564,15 @@ function targetRepDefault(target) {
   return single ? Number(single[1]) : "";
 }
 function smartSetDefaults(log, previous) {
-  const target = getTarget(log.targets || [], nextTargetId(log.targets || [], log.sets || []));
-  const index = Math.max(0, (log.sets || []).length);
+  const targets = workingSetTargets(log);
+  const target = getTarget(targets, nextTargetId(targets, log.sets || []));
+  const index = Math.max(0, loggedSetCount(log));
   const previousSet = previous?.sets?.[index] || previous?.sets?.[previous.sets.length - 1] || null;
+  const current = activeSetGuide(log, target);
+  const previousPart = current ? previousSet?.sections?.[current.index] || previousSet : previousSet;
   return {
-    reps: previousSet?.reps || targetRepDefault(target) || "",
-    weightKg: rawNum(previousSet?.weightKg) ? rawNum(previousSet.weightKg) : "",
+    reps: current ? targetRepDefault({ label: current.step?.label }) || previousPart?.reps || "" : previousSet?.reps || targetRepDefault(target) || "",
+    weightKg: previousPart?.weightKg ?? (current?.partial?.sections?.at(-1)?.weightKg ?? ""),
     previousSet,
     setNumber: index + 1,
   };
@@ -2587,8 +2675,9 @@ function restDurationLabel(seconds = 0) {
   }
   return `${value}s`;
 }
-function startRestTimerForLog(log, target = null, nextLog = null) {
-  const seconds = restSecondsForLog(log, target);
+function startRestTimerForLog(log, target = null, nextLog = null, overrideSeconds = null) {
+  const seconds = overrideSeconds ?? restSecondsForLog(log, target);
+  if (!seconds) { clearRestTimer(); return 0; }
   restTimerStartedAt = Date.now();
   restTimerEndAt = Date.now() + (seconds * 1000);
   restTimerDurationSeconds = seconds;
@@ -3029,12 +3118,13 @@ function focusWorkoutHtml(draft, logs = []) {
       <div class="exercise-log-body">
         <div class="exercise-main-entry">
           <div class="set-entry focus-set-entry">
-            <label class="target-select">Set target<select name="targetId">${targetOptionsHtml(current.targets, nextTargetId(current.targets, current.sets))}</select></label>
-            <label>Reps done<input name="reps" type="number" min="0" inputmode="numeric" value="${escapeHtml(defaults.reps)}" /></label>
-            <label>Weight kg<input name="weightKg" type="number" min="0" step="0.5" inputmode="decimal" value="${escapeHtml(defaults.weightKg)}" /></label>
-            <button class="secondary" data-add-set="${escapeHtml(current.exerciseId)}" type="button">Add set</button>
+            <label class="target-select">Set target<select name="targetId">${targetOptionsHtml(workingSetTargets(current), nextTargetId(workingSetTargets(current), current.sets))}</select></label>
+            <label>Reps done<input name="reps" type="number" min="1" inputmode="numeric" value="${escapeHtml(defaults.reps)}" /></label>
+            <label>Weight kg<input name="weightKg" type="number" min="0" step="any" inputmode="decimal" value="${escapeHtml(defaults.weightKg)}" /></label>
+            <button class="secondary" data-add-set="${escapeHtml(current.exerciseId)}" type="button">${setEntryButtonText(current)}</button>
           </div>
-          <div class="set-list">${current.sets?.length ? current.sets.map((set) => `<span class="set-chip"><strong>${escapeHtml(set.targetLabel || "Set")}</strong>${fmtWeight(set.weightKg)}kg x ${fmt(set.reps)} <button data-delete-set="${escapeHtml(set.id)}" data-exercise-id="${escapeHtml(current.exerciseId)}" type="button">x</button></span>`).join("") : `<span class="empty">No sets added yet</span>`}</div>
+          ${setEntryGuideHtml(current)}
+          ${workoutSetRowsHtml(current)}
         </div>
         ${focusSmartJumpDropdownHtml(current, draft.startedAt)}
         ${focusRestTimerHtml(current)}
@@ -3083,12 +3173,13 @@ function renderWorkoutEditor() {
             <div class="exercise-main-entry">
               <div class="set-entry">
                 <div class="previous-set-banner wide"><strong>Set ${fmt(defaults.setNumber)}</strong><span>${defaults.previousSet ? `Last time: ${fmtWeight(defaults.previousSet.weightKg)}kg x ${fmt(defaults.previousSet.reps)}` : "No matching previous set yet"}</span></div>
-                <label class="target-select">Set target<select name="targetId">${targetOptionsHtml(log.targets, nextTargetId(log.targets, log.sets))}</select></label>
-                <label>Reps done<input name="reps" type="number" min="0" inputmode="numeric" value="${escapeHtml(defaults.reps)}" /></label>
-                <label>Weight kg<input name="weightKg" type="number" min="0" step="0.5" inputmode="decimal" value="${escapeHtml(defaults.weightKg)}" /></label>
-                <button class="secondary" data-add-set="${escapeHtml(log.exerciseId)}" type="button">Add set</button>
+                <label class="target-select">Set target<select name="targetId">${targetOptionsHtml(workingSetTargets(log), nextTargetId(workingSetTargets(log), log.sets))}</select></label>
+                <label>Reps done<input name="reps" type="number" min="1" inputmode="numeric" value="${escapeHtml(defaults.reps)}" /></label>
+                <label>Weight kg<input name="weightKg" type="number" min="0" step="any" inputmode="decimal" value="${escapeHtml(defaults.weightKg)}" /></label>
+                <button class="secondary" data-add-set="${escapeHtml(log.exerciseId)}" type="button">${setEntryButtonText(log)}</button>
               </div>
-              <div class="set-list">${log.sets?.length ? log.sets.map((set) => `<span class="set-chip"><strong>${escapeHtml(set.targetLabel || "Set")}</strong>${fmtWeight(set.weightKg)}kg x ${fmt(set.reps)} <button data-delete-set="${escapeHtml(set.id)}" data-exercise-id="${escapeHtml(log.exerciseId)}" type="button">x</button></span>`).join("") : `<span class="empty">No sets added yet</span>`}</div>
+              ${setEntryGuideHtml(log)}
+              ${workoutSetRowsHtml(log)}
             </div>
             ${exerciseToolDrawerHtml(log, logs, previous, draft.startedAt)}
           </div>
@@ -3111,7 +3202,7 @@ function latestExerciseSets(name, before = Date.now()) {
   return null;
 }
 function setSummary(sets = []) {
-  return sets.map((set) => `${set.targetLabel ? `${set.targetLabel}: ` : ""}${fmtWeight(set.weightKg)}kg x ${fmt(set.reps)}`).join(", ");
+  return sets.map((set) => `${set.targetLabel ? `${set.targetLabel}: ` : ""}${setRowResult(set)}${set.complete === false ? " (in progress)" : ""}`).join(", ");
 }
 function estimatedOneRepMax(set) {
   const weight = rawNum(set.weightKg);
@@ -3130,7 +3221,7 @@ function summarizeExerciseLog(entry) {
   const sets = (entry?.log?.sets || []).filter((set) => num(set.reps) || rawNum(set.weightKg));
   const bestSet = [...sets].sort((a, b) => rawNum(b.weightKg) - rawNum(a.weightKg) || num(b.reps) - num(a.reps))[0] || null;
   const bestReps = sets.reduce((max, set) => Math.max(max, num(set.reps)), 0);
-  const volume = sets.reduce((sum, set) => sum + (rawNum(set.weightKg) * num(set.reps)), 0);
+  const volume = sets.reduce((sum, set) => sum + WorkoutFlow.volume(set), 0);
   const est1rm = sets.reduce((max, set) => Math.max(max, estimatedOneRepMax(set)), 0);
   return { sets, bestSet, bestReps, volume, est1rm };
 }
@@ -4225,6 +4316,8 @@ function renderSummary() {
     summary.peptideDoseLogs = state.peptideLogs.length;
   }
   el.textContent = JSON.stringify(summary, null, 2);
+  renderExportRangeControls();
+  renderTrainingReport();
 }
 
 function estimateCalories(minutes) {
@@ -4245,6 +4338,108 @@ function exportBackup() {
   a.download = `${BACKUP_PREFIX}-backup-${todayKey()}.json`;
   a.click();
   URL.revokeObjectURL(url);
+}
+function validExportDate(value) {
+  if (!isDateKey(value)) return false;
+  const date = parseDay(value);
+  return Boolean(date && dayKey(date) === value);
+}
+function resolveExportRange(values) {
+  const mode = values.period || "all";
+  if (mode === "all") return { mode, start: null, end: null };
+  if (mode === "year") {
+    const year = Number(values.year);
+    if (!Number.isInteger(year) || year < 1900 || year > 9998) throw Error("Enter a year from 1900 to 9998.");
+    return { mode, start: `${year}-01-01`, end: `${year}-12-31` };
+  }
+  if (mode === "weekly") {
+    if (!validExportDate(values.weekDate)) throw Error("Choose a date in the week to export.");
+    const monday = startOfWeek(parseDay(values.weekDate));
+    return { mode, start: dayKey(monday), end: dayKey(addDays(monday, 6)) };
+  }
+  if (mode !== "custom") throw Error("Choose an export period.");
+  if (!validExportDate(values.from) || !validExportDate(values.to)) throw Error("Choose a valid From and To date.");
+  if (values.from > values.to) throw Error("The To date must be on or after the From date.");
+  return { mode, start: values.from, end: values.to };
+}
+function exportRecordDate(record) {
+  if (validExportDate(record?.date)) return record.date;
+  if (record?.createdAt === undefined || record?.createdAt === null || record.createdAt === "") return "";
+  const timestamp = typeof record.createdAt === "string" && /^\d{9,}$/.test(record.createdAt) ? Number(record.createdAt) : record.createdAt;
+  const date = new Date(timestamp);
+  return Number.isNaN(date.getTime()) ? "" : dayKey(date);
+}
+function exportDataForRange(source, range, includePeptides = userCanUsePeptides()) {
+  if (range.mode === "all") return source;
+  const includes = date => validExportDate(date) && date >= range.start && date <= range.end;
+  const datedMap = entries => Object.fromEntries(Object.entries(entries || {}).filter(([date]) => includes(date)));
+  const datedList = entries => (entries || []).filter(entry => includes(exportRecordDate(entry)));
+  const data = {
+    meals: datedMap(source.meals),
+    workouts: datedMap(source.workouts),
+    workoutDrafts: Object.fromEntries(Object.entries(source.workoutDrafts || {}).filter(([key]) => includes(key.split(":")[0]))),
+    bodyMetrics: datedList(source.bodyMetrics),
+    progressCheckins: datedList(source.progressCheckins),
+  };
+  if (includePeptides) data.peptideLogs = datedList(source.peptideLogs);
+  return data;
+}
+function exportRecordCounts(data) {
+  return {
+    workouts: Object.values(data.workouts || {}).reduce((sum, list) => sum + (Array.isArray(list) ? list.length : 0), 0),
+    meals: Object.values(data.meals || {}).reduce((sum, list) => sum + (Array.isArray(list) ? list.length : 0), 0),
+    weights: (data.bodyMetrics || []).length,
+    checkins: (data.progressCheckins || []).length,
+    drafts: Object.keys(data.workoutDrafts || {}).length,
+    doses: (data.peptideLogs || []).length,
+  };
+}
+function exportFormRange() {
+  const form = $("#export-data-form");
+  return resolveExportRange(Object.fromEntries(new FormData(form).entries()));
+}
+function renderExportRangeControls() {
+  const form = $("#export-data-form");
+  if (!form) return;
+  const mode = form.elements.period.value;
+  for (const [id, period] of [["export-week-fields", "weekly"], ["export-year-fields", "year"], ["export-custom-fields", "custom"]]) {
+    const group = document.getElementById(id);
+    group.hidden = mode !== period;
+    group.querySelectorAll("input").forEach(input => { input.disabled = group.hidden; });
+  }
+  const summary = $("#export-range-summary");
+  try {
+    const range = exportFormRange();
+    const counts = exportRecordCounts(exportDataForRange(state, range));
+    summary.classList.remove("error");
+    summary.textContent = `${range.mode === "all" ? "All dates" : `${dateLabel(range.start)} to ${dateLabel(range.end)}`} / ${counts.workouts} workouts / ${counts.meals} meals / ${counts.weights} weights${counts.drafts ? ` / ${counts.drafts} workout drafts` : ""}${counts.checkins ? ` / ${counts.checkins} check-ins` : ""}${userCanUsePeptides() ? ` / ${counts.doses} doses` : ""}`;
+  } catch (error) {
+    summary.classList.add("error");
+    summary.textContent = error.message;
+  }
+}
+function exportSelectedData(event) {
+  event.preventDefault();
+  const status = $("#export-data-status");
+  status.classList.remove("error");
+  try {
+    const range = exportFormRange();
+    if (range.mode === "all") {
+      exportBackup();
+      status.textContent = "Full backup download requested.";
+      return;
+    }
+    const data = exportDataForRange(state, range);
+    const counts = exportRecordCounts(data);
+    if (!Object.values(counts).some(count => count > 0)) throw Error("No logged data in this period. Choose another date range.");
+    // Keep filtered records outside the backup envelope so older apps cannot restore them as a full backup.
+    const payload = { version: 1, appName: APP_NAME, kind: "date-range-export", partial: true, exportedAt: Date.now(), range, counts, records: data };
+    downloadBlob(`${BACKUP_PREFIX}-data-${range.mode}-${range.start}-to-${range.end}.json`, new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" }));
+    status.textContent = `Data export download requested: ${dateLabel(range.start)} to ${dateLabel(range.end)}.`;
+  } catch (error) {
+    status.classList.add("error");
+    status.textContent = error.message;
+  }
 }
 function setImportStatus(message = "", isError = false) {
   const el = $("#import-status");
@@ -4288,6 +4483,7 @@ function backupPayload(raw) {
   return raw;
 }
 function importBackup(raw) {
+  if (raw?.partial === true || raw?.kind === "date-range-export") throw new Error("This file is a filtered data export, not a full backup. Restore a full backup instead. Your current data has not been changed.");
   const data = normalizeImportedData(backupPayload(raw));
   if (!hasImportableData(data)) throw new Error("This backup did not contain meals, workouts, planner data, saved meals or usable logs.");
   const stats = importStats(data);
@@ -5607,9 +5803,8 @@ function reportWeeklyScore(activities, weights) {
   const label = score >= 85 ? "Excellent week" : score >= 70 ? "Strong week" : score >= 50 ? "Building week" : "Needs attention";
   return { score, label, parts, summary: `${mealHits}/${days} meal days / ${workoutHits}/${days} plan days${includePeptides ? ` / ${peptideHits}/${days} peptide days` : ""}` };
 }
-function weeklyReportData() {
+function weeklyReportData(dates = reportDates(7)) {
   const includePeptides = userCanUsePeptides();
-  const dates = reportDates(7);
   const range = `${dateLabel(dates[0])} to ${dateLabel(dates[dates.length - 1])}`;
   const activities = dates.map(reportActivityForDate);
   const workoutDays = activities.filter((day) => day.workouts.length).length;
@@ -5621,7 +5816,7 @@ function weeklyReportData() {
   const caloriesBurned = workouts.reduce((sum, workout) => sum + rawNum(workout.caloriesBurned), 0);
   const doses = weekDoseLogs(dates);
   const totalMg = doses.reduce((sum, dose) => sum + rawNum(dose.doseMg), 0);
-  const weights = weekWeightEntries(dates).sort((a, b) => (a.createdAt || parseDay(a.date)?.getTime?.() || 0) - (b.createdAt || parseDay(b.date)?.getTime?.() || 0));
+  const weights = weekWeightEntries(dates).sort((a, b) => a.date.localeCompare(b.date) || rawNum(a.createdAt) - rawNum(b.createdAt));
   const days = Math.max(1, dates.length);
   const macroAverages = {
     calories: mealTotals.calories / days,
@@ -5641,18 +5836,18 @@ function weeklyReportData() {
   const leastDay = [...activities].sort((a, b) => a.score - b.score)[0];
   const statRows = [
     { label: "Weekly Score", value: `${weeklyScore.score} / 100`, detail: weeklyScore.summary, marker: "WS" },
-    { label: "Workout days", value: `${workoutDays} / 7`, detail: `${fmt(caloriesBurned)} kcal burned`, marker: "WT" },
-    { label: "Meal days", value: `${mealDays} / 7`, detail: `${fmt(allMeals.length)} meals logged`, marker: "ML" },
+    { label: "Workout days", value: `${workoutDays} / ${days}`, detail: `${fmt(caloriesBurned)} kcal burned`, marker: "WT" },
+    { label: "Meal days", value: `${mealDays} / ${days}`, detail: `${fmt(allMeals.length)} meals logged`, marker: "ML" },
     { label: "Total calories eaten", value: `${fmt(mealTotals.calories)}`, detail: `${fmtDose(mealTotals.protein, 1)}g protein`, marker: "KC" },
-    { label: "Calories per day", value: `${fmt(macroAverages.calories)} kcal`, detail: "Monday-Sunday average eaten", marker: "AV" },
-    { label: "Macros total", value: `${fmtDose(mealTotals.protein, 1)}P/${fmtDose(mealTotals.carbs, 1)}C/${fmtDose(mealTotals.fat, 1)}F`, detail: "Week total grams", marker: "PR" },
-    { label: "Macros per day", value: `${fmtDose(macroAverages.protein, 1)}P/${fmtDose(macroAverages.carbs, 1)}C/${fmtDose(macroAverages.fat, 1)}F`, detail: "Monday-Sunday average grams", marker: "MA" },
+    { label: "Calories per day", value: `${fmt(macroAverages.calories)} kcal`, detail: `${days}-day average eaten`, marker: "AV" },
+    { label: "Macros total", value: `${fmtDose(mealTotals.protein, 1)}P/${fmtDose(mealTotals.carbs, 1)}C/${fmtDose(mealTotals.fat, 1)}F`, detail: "Period total grams: protein / carbs / fat", marker: "PR" },
+    { label: "Macros per day", value: `${fmtDose(macroAverages.protein, 1)}P/${fmtDose(macroAverages.carbs, 1)}C/${fmtDose(macroAverages.fat, 1)}F`, detail: `${days}-day average grams: protein / carbs / fat`, marker: "MA" },
     ...(includePeptides ? [
-      { label: "Peptide adherence", value: `${peptideHitDays} / 7`, detail: `${doses.length} dose logs`, marker: "PE" },
+      { label: "Peptide adherence", value: `${peptideHitDays} / ${days}`, detail: `${doses.length} dose logs`, marker: "PE" },
       { label: "Peptide total used", value: `${fmtDose(totalMg, 2)}mg`, detail: "From logged doses", marker: "MG" },
     ] : []),
     { label: "Weight change", value: weights.length ? `${weightChange >= 0 ? "+" : ""}${fmtWeight(weightChange)}kg` : "No entries", detail: weights.length ? `Light ${fmtWeight(lightest)}kg / heavy ${fmtWeight(heaviest)}kg` : "Add weight in History", marker: "BW" },
-    { label: "Average weight", value: weights.length ? `${fmtWeight(weightAverage)}kg` : "No entries", detail: weights.length ? `${weights.length} weigh-in${weights.length === 1 ? "" : "s"} this week` : "Add weight in History", marker: "AW" },
+    { label: "Average weight", value: weights.length ? `${fmtWeight(weightAverage)}kg` : "No entries", detail: weights.length ? `${weights.length} weigh-in${weights.length === 1 ? "" : "s"} in this period` : "Add weight in History", marker: "AW" },
     { label: "Body check-ins", value: `${progressCount}`, detail: "Photos, waist, mood and notes", marker: "CI" },
   ];
   const workoutItems = workouts.slice(0, 8).map((workout) => `${escapeHtml(shortDateLabel(workout.date))}: ${escapeHtml(workout.name || workout.planTitle || "Workout")} <span>${fmt(workout.durationMin)} min / ${fmt(workout.caloriesBurned)} kcal</span>`);
@@ -6031,7 +6226,123 @@ function weeklyReportPdfBlob() {
   return createPdfBlob(pages.map((item) => item.stream));
 }
 function exportWeeklyReport() {
-  downloadBlob(`${BACKUP_PREFIX}-weekly-report-${todayKey()}.pdf`, weeklyReportPdfBlob());
+  return exportTrainingReport();
+}
+
+const trainingReportView = { exercise: "", sessionPage: 0, weekPage: 0, splitPage: 0 };
+let trainingReportBusy = false;
+let reportLibraryPromise = null;
+function trainingReportRange() {
+  const form = $("#training-report-form");
+  return TrainingReport.range(Object.fromEntries(new FormData(form)));
+}
+function trainingReportModel(range) {
+  const sessions = allWorkoutSessions();
+  for (const [draftKey, draft] of Object.entries(state.workoutDrafts || {})) {
+    const date = draftKey.slice(0, 10);
+    if (!validExportDate(date) || sessions.some(s => s.id === draft.id && s.date === date)) continue;
+    if (!(draft.exerciseLogs || []).some(log => log.sets?.length)) continue;
+    sessions.push({ ...draft, date, inProgress: true, name: splitTitle(draft.split) });
+  }
+  return TrainingReport.build(sessions, range, {
+    match: exerciseNamesMatch,
+    display: originalExerciseDisplayName,
+    split: split => split && state.workoutTemplates?.[split] ? splitTitle(split) : "",
+  });
+}
+function renderTrainingReport(force = false) {
+  const form = $("#training-report-form");
+  if (!form || typeof TrainingReport === "undefined") return;
+  const mode = form.elements.period.value;
+  form.querySelectorAll("[data-report-date]").forEach(label => {
+    const name = label.dataset.reportDate;
+    const active = mode === "custom" ? ["from", "to"].includes(name) : mode === "monthly" ? name === "month" : name === "date";
+    label.hidden = !active;
+    label.querySelector("input").disabled = !active;
+  });
+  $("#report-date-label").textContent = mode === "weekly" ? "Week containing" : "Date";
+  const host = $("#training-report-preview");
+  if (!form.elements.date.value) return;
+  try {
+    const range = trainingReportRange();
+    $("#training-report-range").textContent = range.label;
+    if (force || $("#training-report-panel").open) {
+      const model = trainingReportModel(range);
+      const width = Math.max(260, (host.clientWidth || 392) - 32);
+      host.innerHTML = TrainingReport.preview(model, { ...trainingReportView, width });
+    } else host.replaceChildren();
+  } catch (error) {
+    $("#training-report-range").textContent = error.message;
+    host.replaceChildren();
+  }
+}
+function loadTrainingReportLibrary() {
+  if (!reportLibraryPromise) {
+    const script = (src, ready) => new Promise((resolve, reject) => {
+      if (ready()) { resolve(); return; }
+      const el = document.createElement("script");
+      el.src = src;
+      const timeout = setTimeout(() => { el.remove(); reject(Error("Report files took too long to load. Reopen the app and try again.")); }, 15000);
+      el.onload = () => { clearTimeout(timeout); ready() ? resolve() : reject(Error("Report files are incomplete. Update the website files and try again.")); };
+      el.onerror = () => { clearTimeout(timeout); el.remove(); reject(Error("Report files could not load. Reopen the app and try again.")); };
+      document.head.append(el);
+    });
+    reportLibraryPromise = script("vendor/pdf-lib.min.js", () => window.PDFLib)
+      .then(() => script("assets/report-logo.js", () => window.JustTrainReportLogo))
+      .catch(error => { reportLibraryPromise = null; throw error; });
+  }
+  return reportLibraryPromise;
+}
+async function exportTrainingReport(event) {
+  event?.preventDefault();
+  if (trainingReportBusy) return;
+  const status = $("#training-report-status"), button = $("#weekly-report-button");
+  try {
+    const range = trainingReportRange();
+    const model = trainingReportModel(range);
+    const summary = weeklyReportData(range.days);
+    summary.doses = summary.doses.map(dose => ({ ...dose, reportName: dose.peptideName || compoundName(dose.peptideId), reportTiming: timingLabel(dose.timing) }));
+    summary.daily = range.days.map(date => ({
+      date, ...totals(mealsForDate(date)),
+      workouts: model.sessions.filter(s => s.date === date).length,
+      weight: weightValue(weightEntriesForDate(date)[0]),
+    }));
+    trainingReportBusy = true; button.disabled = true;
+    status.textContent = "Preparing your PDF report...";
+    await loadTrainingReportLibrary();
+    const blob = await TrainingReport.pdf(model, summary, window.JustTrainReportLogo, window.PDFLib);
+    downloadBlob(`${BACKUP_PREFIX}-training-report-${range.mode}-${range.start}-to-${range.end}.pdf`, blob);
+    status.textContent = "Report downloaded. Check Downloads on your phone.";
+    flashSaved(button);
+  } catch (error) {
+    status.textContent = error.message || "The report could not be created. Your saved data has not changed.";
+  } finally {
+    trainingReportBusy = false; button.disabled = false;
+  }
+}
+function bindTrainingReport() {
+  const form = $("#training-report-form");
+  if (!form || typeof TrainingReport === "undefined") return;
+  form.elements.date.value = todayKey();
+  form.elements.month.value = todayKey().slice(0, 7);
+  form.elements.from.value = dayKey(startOfWeek());
+  form.elements.to.value = todayKey();
+  form.addEventListener("submit", exportTrainingReport);
+  form.addEventListener("change", () => {
+    Object.assign(trainingReportView, { sessionPage: 0, weekPage: 0, splitPage: 0 });
+    $("#training-report-status").textContent = "";
+    renderTrainingReport(true);
+  });
+  $("#training-report-panel").addEventListener("toggle", () => renderTrainingReport());
+  $("#training-report-preview").addEventListener("change", event => {
+    const field = event.target.dataset.reportFilter;
+    if (!field) return;
+    trainingReportView[field] = field === "exercise" ? event.target.value : Number(event.target.value);
+    if (field === "exercise") trainingReportView.sessionPage = 0;
+    renderTrainingReport(true);
+    $("#training-report-preview").querySelector(`[data-report-filter="${field}"]`)?.focus({ preventScroll: true });
+  });
+  renderTrainingReport();
 }
 
 function bind() {
@@ -6355,19 +6666,49 @@ function bind() {
       const draft = ensureDraft(selectedSplit());
       const log = draft.exerciseLogs.find((entry) => entry.exerciseId === button.dataset.addSet);
       if (!card || !log) return;
-      const reps = num(card.querySelector('input[name="reps"]').value);
-      const weightKg = rawNum(card.querySelector('input[name="weightKg"]').value);
-      if (!reps && !weightKg) return;
-      const selectedTarget = getTarget(log.targets || [], card.querySelector('select[name="targetId"]')?.value || "");
-      log.sets = [...(log.sets || []), { id: uid(), reps, weightKg, targetId: selectedTarget?.id || "", targetLabel: selectedTarget?.label || "Working set", targetDetails: selectedTarget?.details || "", createdAt: Date.now() }];
-      const nextLog = exerciseLogStatus(log).status === "complete" ? nextExerciseAfter(draft.exerciseLogs, log.exerciseId) : null;
+      const reps = card.querySelector('input[name="reps"]').value;
+      const weightKg = card.querySelector('input[name="weightKg"]').value;
+      const selectedTarget = getTarget(workingSetTargets(log), card.querySelector('select[name="targetId"]')?.value || "");
+      const partial = log.sets.find(set => set.complete === false);
+      if (partial && partial.targetId !== selectedTarget?.id) { showAppToast("Finish the current set's parts first.", "rest"); return; }
+      let result;
+      try { result = WorkoutFlow.record(log, selectedTarget, { reps, weightKg }, uid(), Date.now()); }
+      catch (error) { showAppToast(error.message, "rest"); return; }
+      const nextLog = result.complete ? nextGuidedExercise(draft.exerciseLogs, log) : log;
+      const pairedNext = nextLog?.exerciseId === log.supersetWith && loggedSetCount(nextLog) < loggedSetCount(log);
       setOpenExerciseCard(nextLog?.exerciseId || log.exerciseId);
-      const restSeconds = startRestTimerForLog(log, selectedTarget, nextLog);
+      const restSeconds = startRestTimerForLog(log, selectedTarget, nextLog, pairedNext ? 0 : result.restSeconds);
+      editingWorkoutSetId = "";
       save(); renderWorkoutEditor();
-      if (nextLog) showAppToast(`Next: ${nextLog.name}`, "saved");
-      else showAppToast(`Rest ${restDurationLabel(restSeconds)}`, "saved");
+      if (pairedNext) showAppToast(`Superset: ${nextLog.name}`, "saved");
+      else showAppToast(restSeconds ? `Saved. Rest ${restDurationLabel(restSeconds)}` : "Part saved. Next section ready.", "saved");
+      return;
+    }
+    if (button.dataset.editSet) {
+      editingWorkoutSetId = editingWorkoutSetId === button.dataset.editSet ? "" : button.dataset.editSet;
+      setOpenExerciseCard(button.dataset.exerciseId); renderWorkoutEditor(); return;
+    }
+    if (button.dataset.cancelSetEdit !== undefined) {
+      editingWorkoutSetId = ""; renderWorkoutEditor(); return;
+    }
+    if (button.dataset.saveSetEdit) {
+      const editor = button.closest("[data-set-editor]");
+      const log = ensureDraft(selectedSplit()).exerciseLogs.find(item => item.exerciseId === button.dataset.exerciseId);
+      const set = log?.sets.find(item => item.id === button.dataset.saveSetEdit);
+      if (!editor || !set) return;
+      try {
+        const values = [...editor.querySelectorAll("[data-edit-part]")].map(row => WorkoutFlow.validate(row.querySelector("[data-edit-reps]").value, row.querySelector("[data-edit-weight]").value));
+        if (set.sections?.length) { set.sections.forEach((part, i) => Object.assign(part, values[i])); WorkoutFlow.recalculate(set); }
+        else Object.assign(set, values[0]);
+        set.editedAt = Date.now(); editingWorkoutSetId = "";
+        save(); renderWorkoutEditor(); showAppToast("Set updated", "saved");
+      } catch (error) {
+        const status = editor.querySelector(".set-edit-error"); status.hidden = false; status.textContent = error.message;
+      }
+      return;
     }
     if (button.dataset.deleteSet) {
+      editingWorkoutSetId = "";
       const draft = ensureDraft(selectedSplit());
       const log = draft.exerciseLogs.find((entry) => entry.exerciseId === button.dataset.exerciseId);
       const index = log ? (log.sets || []).findIndex((set) => set.id === button.dataset.deleteSet) : -1;
@@ -6647,6 +6988,19 @@ function bind() {
   }, true);
   document.addEventListener("change", (event) => {
     const el = event.target;
+    if (el.matches?.('.exercise-log select[name="targetId"]')) {
+      const card = el.closest(".exercise-log");
+      const log = ensureDraft(selectedSplit()).exerciseLogs.find(item => item.exerciseId === card.dataset.exerciseId);
+      if (!log) return;
+      const partial = log.sets.find(set => set.complete === false);
+      if (partial) el.value = partial.targetId;
+      const target = getTarget(workingSetTargets(log), el.value);
+      const guide = activeSetGuide(log, target);
+      card.querySelector("[data-set-guide]").innerHTML = guideHintHtml(log, target);
+      card.querySelector("[data-add-set]").textContent = guide ? "Log part" : "Add set";
+      card.querySelector('input[name="reps"]').value = targetRepDefault(guide ? { label: guide.step?.label } : target);
+      return;
+    }
     if (el.dataset?.prFilter) {
       state.settings[el.dataset.prFilter] = el.value;
       save({ silent: true });
@@ -6685,6 +7039,12 @@ function bind() {
       if (f.elements.weeks.value !== "custom") f.elements.endDate.value = cycleEndDate(f.elements.startDate.value, f.elements.weeks.value);
     }
     if (el.id === "cycle-frequency" && userCanUsePeptides()) updateCycleFrequencyUi($("#peptide-cycle-form"));
+  });
+  document.addEventListener("keydown", (event) => {
+    const editor = event.target.closest?.("[data-set-editor]");
+    if (!editor) return;
+    if (event.key === "Enter") { event.preventDefault(); editor.querySelector("[data-save-set-edit]").click(); }
+    if (event.key === "Escape") { event.preventDefault(); editor.querySelector("[data-cancel-set-edit]").click(); }
   });
   $("#meal-form").addEventListener("submit", (event) => {
     event.preventDefault();
@@ -6819,11 +7179,20 @@ function bind() {
     save(); render();
   });
   $("#backup-button").addEventListener("click", exportBackup);
+  const exportForm = $("#export-data-form");
+  exportForm.elements.weekDate.value = todayKey();
+  exportForm.elements.year.value = new Date().getFullYear();
+  exportForm.elements.from.value = dayKey(startOfWeek());
+  exportForm.elements.to.value = todayKey();
+  exportForm.addEventListener("submit", exportSelectedData);
+  exportForm.addEventListener("input", () => { $("#export-data-status").textContent = ""; renderExportRangeControls(); });
+  exportForm.addEventListener("change", renderExportRangeControls);
+  renderExportRangeControls();
   $("#backup-now").addEventListener("click", (event) => {
     flashSaved(event.currentTarget);
     exportBackup();
   });
-  $("#weekly-report-button").addEventListener("click", exportWeeklyReport);
+  bindTrainingReport();
   $("#import-button").addEventListener("click", () => { setImportStatus(""); $("#import-file").click(); });
   $("#motra-import-button").addEventListener("click", importMotraPreview);
   $("#master-create-user-form")?.addEventListener("submit", async (event) => {

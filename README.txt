@@ -1,5 +1,27 @@
 Just.Train website
 
+Training reports (update 137):
+Settings > Training Report offers Daily, Weekly (Monday-Sunday), Monthly and
+Custom dates. The report-sheet preview includes weekly volume by workout split,
+paired weight/reps charts for every exercise, and a front/back primary-muscle
+working-set heat map. Darker red means more completed sets in the selected period.
+The PDF includes all exercises and recorded set parts, nutrition averages,
+daily totals, weight, and a weekly score for weekly reports. Dosage statistics
+and history are only included for accounts with peptide access.
+The report uses saved sessions and in-progress workout logs. Grouped sets count
+once; all parts contribute to volume. Warm-ups and unfinished sets do not count
+as completed working sets. Graphs show the first part of grouped sets.
+Long reports paginate charts and legends instead of shrinking the text.
+The PDF library is bundled locally (pdf-lib 1.17.1, MIT license in vendor/).
+Upload the entire folder, including vendor/ and assets/, when updating the site.
+
+Data export (update 136):
+Settings > Backup & Restore > Export period offers Custom dates, Weekly
+(Monday-Sunday), Year, and All time. Files use JSON and retain workout sets,
+reps and weights. Filtered exports contain dated logs and workout drafts only.
+All time and Full backup include the complete app data for restoring.
+Filtered exports cannot replace a full backup during restore.
+
 Upload every file in this folder to GitHub Pages or another HTTPS static host.
 Open the HTTPS URL on your phone, then add it to your home screen from the browser menu.
 
@@ -53,6 +75,5 @@ Peptides also includes a Cycle Dashboard showing current cycle week, next dose,
 missed doses, total mg used, and remaining days.
 
 Reports:
-Settings includes a one-tap branded HTML weekly report export covering workouts,
-meals, weight, peptides, adherence, progress check-ins, and a weekly score out
-of 100 with a score breakdown.
+Settings includes Training Report with branded PDF downloads. Full JSON backups
+and date-filtered JSON exports remain separate under Backup & Restore.

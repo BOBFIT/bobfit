@@ -1,13 +1,21 @@
 "use strict";
 
-const CACHE_NAME = "just-train-website-v134";
+const CACHE_NAME = "just-train-website-v137";
 const ASSETS = [
   "./",
   "./index.html",
   "./styles.css",
-  "./styles.css?v=134",
+  "./styles.css?v=137",
   "./app.js",
-  "./app.js?v=134",
+  "./app.js?v=137",
+  "./workout-flow.js",
+  "./workout-flow.js?v=137",
+  "./training-report.js",
+  "./training-report.js?v=137",
+  "./training-report.css",
+  "./training-report.css?v=137",
+  "./vendor/pdf-lib.min.js",
+  "./assets/report-logo.js",
   "./manifest.webmanifest",
   "./assets/logo.svg",
   "./assets/icon.png",
