@@ -1,6 +1,6 @@
 Just.Train website
 
-Training reports (update 143):
+Training reports (update 144):
 Settings > Training Report offers Daily, Weekly (Monday-Sunday), Monthly and
 Custom dates. The Performance Brief includes weekly stacked volume by split,
 paired weight/reps trends for every exercise, and a front/back primary-muscle
@@ -11,8 +11,9 @@ are no longer included. Their saved data and app features are unchanged.
 The report uses saved sessions and in-progress workout logs. Grouped sets count
 once; all parts contribute to volume. Warm-ups and unfinished sets do not count
 as completed working sets. Trends pair weight and reps from a completed straight
-set; grouped work remains in the exact set log. Compare sessions shows three
-sessions at a time (two when balancing PDF pages) and plots the first part of grouped sets. The full set log
+set; grouped work remains in the exact set log. Compare sessions normally shows
+three sessions at a time, extended to keep each week together, and plots the
+first part of grouped sets. The full set log
 can be excluded from the PDF for a shorter summary.
 Training review highlights direct-muscle coverage and target-set gaps across
 recorded sessions. It prefers saved session targets and labels current-plan
@@ -45,6 +46,16 @@ Charts normally show up to four sessions and six set positions, extending the
 session group when needed to keep a week together. Very busy weeks keep reps in
 the exact-values table to avoid overlapping point labels. Values are not averaged.
 The previous paired weight/reps trends and session comparison remain available.
+Each exercise now has a Last time / This time summary above its graph, pairing
+the top completed straight-set weight with its actual reps and completed-set
+count. The comparison uses the preceding included session, even on the same
+day. Unfinished logs are labelled; mixed weight/rep changes are not called
+strength gains. Assisted-machine changes describe assistance, not resistance.
+The latest session shown has a thicker line and larger markers; earlier lines
+are lighter. Week colours, session dates and line patterns remain intact.
+An exact kg x reps table follows each graph, then one short factual takeaway.
+Table rows and columns paginate safely. Detailed suggestions and shared method
+notes appear at the end of the PDF; preview explanations are in Report notes.
 Graph history includes up to three earlier completed sessions of the same
 exercise, even outside the selected dates. Turn this off with the graph-history
 checkbox. Earlier sessions are labelled as prior context and do not inflate

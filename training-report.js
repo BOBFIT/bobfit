@@ -107,6 +107,7 @@ const TrainingReport = (() => {
         if (!exercise) { exercise = { id:`exercise-${model.exercises.length}`, name, sourceName:log.name, muscle:muscleFor(log.name,session.split,adapters), sessions:[] }; model.exercises.push(exercise); }
         let comparison = exercise.sessions.find(s => s.id===record.id && s.date===record.date);
         if (!comparison) { comparison = {...record, sets:[], volume:0}; exercise.sessions.push(comparison); }
+        comparison.hasUnfinished ||= (log.sets||[]).some(set=>set.complete===false);
         for (const set of sets) {
           const row=reportSet(set,comparison.sets.length+1),{parts,complete,volume}=row;
           comparison.sets.push(row);
@@ -124,11 +125,13 @@ const TrainingReport = (() => {
     for(const exercise of model.exercises) {
       const history=[];
       for(const session of ordered.filter(s=>s.date<selected.start && !s.inProgress)) {
-        const sets=session.exerciseLogs.filter(log=>match(exercise.sourceName,log.name)).flatMap(log=>(log.sets||[]).filter(working)).map((set,i)=>reportSet(set,i+1)).filter(set=>set.complete);
+        const logs=session.exerciseLogs.filter(log=>match(exercise.sourceName,log.name));
+        const recorded=logs.flatMap(log=>(log.sets||[]).filter(working)).map((set,i)=>reportSet(set,i+1));
+        const sets=recorded.filter(set=>set.complete);
         if(!sets.length)continue;
         const ordinal=history.filter(s=>s.date===session.date).length+1;
         const chartLabel=`${session.date.slice(0,4)===selected.end.slice(0,4)?short(session.date):label(session.date)}${ordinal>1?` (#${ordinal})`:""}`;
-        history.push({id:String(session.id||`${session.date}-${session.reportIndex}`),date:session.date,chartLabel,history:true,inProgress:false,color:sessionColor(session.reportIndex),sets,volume:sets.reduce((sum,s)=>sum+s.volume,0)});
+        history.push({id:String(session.id||`${session.date}-${session.reportIndex}`),date:session.date,chartLabel,history:true,inProgress:false,hasUnfinished:logs.some(log=>(log.sets||[]).some(set=>set.complete===false)),color:sessionColor(session.reportIndex),sets,volume:sets.reduce((sum,s)=>sum+s.volume,0)});
       }
       exercise.previousSessions=history.slice(-3);
     }
@@ -176,7 +179,7 @@ const TrainingReport = (() => {
     const low = Number(match[1]), high = Number(match[2] || match[1]);
     return low > 0 && high >= low && high <= 100 ? {low,high} : null;
   }
-  const topSet = session => [...session.sets].filter(s=>s.complete && s.parts.length===1).sort((a,b)=>b.weight-a.weight || b.reps-a.reps)[0] || null;
+  const topSet = session => [...session.sets].filter(s=>s.complete && s.parts.length===1 && !/cluster|rest.?pause|drop|superset/i.test(s.kind)).sort((a,b)=>b.weight-a.weight || b.reps-a.reps)[0] || null;
   function insights(ordered, model, adapters) {
     const today = adapters.today || key(new Date());
     const end = model.range.end < today ? model.range.end : today;
@@ -297,9 +300,48 @@ const TrainingReport = (() => {
   const graphSessions=(exercise,includeHistory=true)=>[...(includeHistory?(exercise.previousSessions||[]):[]),...exercise.sessions];
   const sessionLabel=session=>`${session.chartLabel}${session.history?" / prior":""}${session.inProgress?" / in progress":""}`;
   const historyNote=(sessions,range)=>sessions.some(s=>s.history)?`Prior sessions before ${label(range.start)} are comparison history only, excluded from report totals and the full set log.`:"Graphs use sessions in the report period. No earlier sessions are included.";
+  function exerciseComparison(shown,all,name="") {
+    const current=shown.at(-1);
+    const index=current?all.findIndex(s=>s.id===current.id && s.date===current.date):-1;
+    const previous=index>0?all[index-1]:null;
+    const snapshot=s=>s?{label:sessionLabel(s),top:topSet(s),count:s.sets.filter(set=>set.complete).length,pending:Boolean(s.inProgress||s.hasUnfinished||s.sets.some(set=>!set.complete))}:null;
+    const last=snapshot(previous),now=snapshot(current);
+    let takeaway;
+    if(!now)takeaway="No completed sets are available for comparison.";
+    else if(now.pending||last?.pending)takeaway="Unfinished log: completed sets shown so far. Compare again when both sessions are finished.";
+    else if(!last)takeaway="First session in the included history. This is your comparison baseline.";
+    else if(!last.top||!now.top)takeaway="No pair of completed straight sets to compare. Grouped-set details are in the table.";
+    else {
+      const weight=Number((now.top.weight-last.top.weight).toFixed(4)),reps=now.top.reps-last.top.reps;
+      const repText=`${fmt(Math.abs(reps))} ${reps>0?"more":"fewer"} ${Math.abs(reps)===1?"rep":"reps"}`;
+      const loadText=/assisted|assistance/i.test(name)?`${fmt(Math.abs(weight))} kg ${weight>0?"more":"less"} assistance`:`${fmt(Math.abs(weight))} kg ${weight>0?"heavier":"lighter"}`;
+      if(!weight&&!reps)takeaway="Top set matched: same recorded load and reps.";
+      else if(!weight)takeaway=`${repText} at the same recorded load.`;
+      else if(!reps)takeaway=`${loadText}, same reps.`;
+      else takeaway=`${loadText}, ${repText}. Both changed; not a like-for-like comparison.`;
+      takeaway=takeaway[0].toUpperCase()+takeaway.slice(1);
+    }
+    if(last&&now&&!last.pending&&!now.pending&&now.count!==last.count) {
+      const delta=now.count-last.count;
+      takeaway+=` ${fmt(Math.abs(delta))} ${delta>0?"more":"fewer"} working ${Math.abs(delta)===1?"set":"sets"} logged.`;
+    }
+    return {last,now,takeaway};
+  }
+  const fade=color=>`#${color.slice(1).match(/../g).map(v=>Math.round(parseInt(v,16)*.55+255*.45).toString(16).padStart(2,"0")).join("")}`;
+  const emphasize=series=>series.map((s,i)=>({...s,latest:i===series.length-1,stroke:i===series.length-1?s.color:fade(s.color),width:i===series.length-1?3:1.3,radius:i===series.length-1?4:2.4}));
+  const legendName=s=>`${s.name}${s.latest?" / latest shown":""}`;
+  const graphNotes="Weekly set graphs: weight is the vertical scale, rep labels belong to that exact set, and colours identify Monday-starting weeks. Dated visits stay together; solid/dashed/dotted lines distinguish them. Decimal set numbers identify grouped-set sections. Only completed sets are plotted. The latest session shown has the strongest line; older lines are lighter.";
+  const compareNotes="Last time / this time compares the latest session shown with its preceding included session. Each value is the highest-load completed straight set (most reps breaks ties), not an estimated 1RM. Counts are completed working sets. Load and reps may change independently; setup, technique and effort can differ. Assisted-machine kg mean assistance, not resistance.";
+  function summaryHtml(comparison) {
+    return `<div class="tr-exercise-summary"><p class="tr-caption">Top completed straight set</p><div class="tr-last-this">${[["Last time",comparison.last],["This time / latest shown",comparison.now]].map(([name,s])=>`<div><span>${name}</span><small>${s?esc(s.label):"No earlier included session"}</small><strong>${s?liftLabel(s.top):"Not available"}</strong><small>${s?`${s.count} completed ${s.count===1?"set":"sets"}${s.pending?" / unfinished":""}`:""}</small></div>`).join("")}</div></div>`;
+  }
+  function exactTableHtml(series,columns) {
+    if(!columns.length)return "";
+    return `<div class="tr-exact-scroll" role="region" aria-label="Exact weights and reps" tabindex="0"><table class="tr-exact"><caption>Exact weights and reps / kg x reps</caption><thead><tr><th scope="col">Session</th>${columns.map(k=>`<th scope="col">Set ${esc(k.label)}</th>`).join("")}</tr></thead><tbody>${series.map(s=>`<tr${s.latest?' class="tr-latest"':""}><th scope="row">${esc(legendName({...s,name:s.name.split(" / week ")[0]}))}</th>${columns.map(k=>{const point=s.points.find(p=>p.key===k.key);return `<td>${point?`${fmt(point.weight)} x ${fmt(point.reps)}`:"-"}</td>`;}).join("")}</tr>`).join("")}</tbody></table></div>`;
+  }
   function weeklySetSeries(sessions) {
     const seen=new Map();
-    return sessions.map(session=>{
+    return emphasize(sessions.map(session=>{
       const week=key(monday(date(session.date))),ordinal=seen.get(week)||0;
       seen.set(week,ordinal+1);
       const weekIndex=Math.floor(Date.parse(`${week}T12:00:00Z`)/604800000);
@@ -309,7 +351,7 @@ const TrainingReport = (() => {
           key:`${set.number}.${i+1}`,label:set.parts.length>1?`${set.number}.${i+1}`:String(set.number),
           weight:part.weight,reps:part.reps,set:set.number,part:i+1,
         })))};
-    });
+    }));
   }
   function weeklySetKeys(series) {
     const points=new Map(series.flatMap(s=>s.points.map(p=>[p.key,p])));
@@ -329,8 +371,8 @@ const TrainingReport = (() => {
       const point=s.points.find(p=>p.key===k.key);
       if(!point){previous=null;return;}
       const x=xp(i),y=yp(point.weight);
-      if(previous)out.push({type:"line",x:previous.x,y:previous.y,x2:x,y2:y,color:s.color,width:1.8,dash:s.dash});
-      out.push({type:"circle",x,y,r:3,color:s.color,title:`${s.name}, set ${k.label}: ${fmt(point.weight)} kg x ${fmt(point.reps)} reps`});previous={x,y};
+      if(previous)out.push({type:"line",x:previous.x,y:previous.y,x2:x,y2:y,color:s.stroke||s.color,width:s.width||1.8,dash:s.dash});
+      out.push({type:"circle",x,y,r:s.radius||3,color:s.stroke||s.color,title:`${legendName(s)}, set ${k.label}: ${fmt(point.weight)} kg x ${fmt(point.reps)} reps`});previous={x,y};
     });}
     if(pointLabels)keys.forEach((k,i)=>{
       const labels=series.flatMap(s=>{const p=s.points.find(p=>p.key===k.key);return p?[{s,p,y:yp(p.weight)}]:[];}).sort((a,b)=>b.y-a.y);
@@ -369,8 +411,9 @@ const TrainingReport = (() => {
       s.values.forEach((v,i)=>{
         if(v===null || v===undefined){previous=null;return;}
         const x=xp(i),y=yp(num(v));
-        if(previous)out.push({type:"line",x:previous.x,y:previous.y,x2:x,y2:y,color:s.color,width:2,dash:s.dash});
-        out.push({type:"circle",x,y,r:3,color:s.color,title:`${s.name}: ${labels[i]}, ${fmt(v)} ${unit}`});
+        const latest=s.highlightLast && i===s.values.length-1,stroke=latest?s.color:s.stroke||s.color;
+        if(previous)out.push({type:"line",x:previous.x,y:previous.y,x2:x,y2:y,color:stroke,width:latest?3:s.width||2,dash:s.dash});
+        out.push({type:"circle",x,y,r:latest?4:s.radius||3,color:stroke,title:`${s.name}: ${labels[i]}, ${fmt(v)} ${unit}${latest?" / latest shown":""}`});
         previous={x,y};
       });
     }
@@ -426,7 +469,7 @@ const TrainingReport = (() => {
     const max=Math.max(1,...Object.values(counts));
     return `<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${side} muscle map" viewBox="18 0 162 335"><title>${side} muscle map: darker red means more primary working sets</title><ellipse cx="99" cy="22" rx="17" ry="21" fill="${heat[0]}"/><path d="${torso}" fill="${heat[0]}"/>${Object.entries(anatomy[side]).flatMap(([name,paths])=>paths.map(d=>`<path d="${d}" fill="${heatColor(counts[name]||0,max)}"><title>${name}: ${counts[name]||0} working sets</title></path>`)).join("")}</svg>`;
   }
-  function legend(series) { return `<ul class="tr-legend">${series.map(s=>`<li><span style="--series:${s.color}" class="tr-key${s.dash===2?' tr-dotted':s.dash?' tr-dash':''}"></span>${esc(s.name)}</li>`).join("")}</ul>`; }
+  function legend(series) { return `<ul class="tr-legend">${series.map(s=>`<li${s.latest?' class="tr-latest-key"':""}><span style="--series:${s.stroke||s.color};--line:${s.width||2}px" class="tr-key${s.dash===2?' tr-dotted':s.dash?' tr-dash':''}"></span>${esc(legendName(s))}</li>`).join("")}</ul>`; }
   function preview(model, options={}) {
     const width=Math.max(260,Math.min(520,options.width||360));
     const exercise=model.exercises.find(e=>e.id===options.exercise)||model.exercises[0];
@@ -435,11 +478,13 @@ const TrainingReport = (() => {
     const sessionGroups=exerciseWeekGroups(exerciseSessions,size).reverse();
     const page=Math.max(0,Math.min(options.sessionPage||0,sessionGroups.length-1));
     const comparisons=sessionGroups[page]||[];
+    const exerciseSummary=exerciseComparison(comparisons,exerciseSessions,exercise?.name);
     const weeklySeries=weeklySetSeries(comparisons),allKeys=weeklySetKeys(weeklySeries);
     const setPage=Math.max(0,Math.min(options.setPage||0,Math.ceil(allKeys.length/6)-1)),setKeys=allKeys.slice(setPage*6,setPage*6+6);
-    const setCount=Math.max(1,...comparisons.map(s=>s.sets.length));
+    const setCount=Math.max(1,...comparisons.flatMap(s=>s.sets.map(set=>set.number)));
     const labels=compare?Array.from({length:setCount},(_,i)=>String(i+1)):comparisons.map(s=>s.chartLabel);
-    const graph=(field,unit)=>svg(chart(compare?comparisons.map((s,i)=>({name:sessionLabel(s),color:s.color,dash:i<comparisons.length-1?1:0,values:Array.from({length:setCount},(_,i)=>s.sets[i]?.[field]??null)})):[{name:unit,color:field==="weight"?palette[0]:palette[1],values:comparisons.map(s=>topSet(s)?.[field]??null)}],labels,unit,width,200,10,compare?[]:comparisons.map(s=>s.date)),width,200,`${exercise.name}: ${unit}`);
+    const compareSeries=emphasize(comparisons.map((s,i)=>({name:sessionLabel(s),color:s.color,dash:i<comparisons.length-1?1:0})));
+    const graph=(field,unit)=>svg(chart(compare?compareSeries.map((s,i)=>({...s,values:Array.from({length:setCount},(_,j)=>comparisons[i].sets.find(set=>set.number===j+1&&set.complete)?.[field]??null)})):[{name:unit,color:field==="weight"?palette[0]:palette[1],stroke:fade(field==="weight"?palette[0]:palette[1]),width:1.3,radius:2.4,highlightLast:true,values:comparisons.map(s=>topSet(s)?.[field]??null)}],labels,unit,width,200,10,compare?[]:comparisons.map(s=>s.date)),width,200,`${exercise.name}: ${unit}`);
     const max=Math.max(1,...Object.values(model.muscles));
     const muscleRows=Object.entries(model.muscles).sort((a,b)=>b[1]-a[1]);
     const splitPage=Math.max(0,Math.min(options.splitPage||0,Math.ceil(model.splits.length/8)-1));
@@ -462,33 +507,37 @@ const TrainingReport = (() => {
         <table class="tr-comparison"><thead><tr><th scope="col">Training</th><th scope="col">Previous</th><th scope="col">Current</th><th scope="col">Change</th></tr></thead><tbody>${comparisonRows(comparison).map(row=>`<tr><th scope="row">${esc(row.name)}</th><td>${fmt(row.previous)}</td><td>${fmt(row.current)}</td><td>${comparison.previous.sessions?`${row.current-row.previous>0?"+":""}${fmt(row.current-row.previous)}`:"-"}</td></tr>`).join("")}</tbody></table><p class="tr-caption">${esc(comparisonNote(comparison))}</p></section>`:""}
       <section class="tr-section"><h4>Exercise progress</h4>
         ${exercise?`<label>Exercise<select data-report-filter="exercise">${model.exercises.map(e=>`<option value="${e.id}"${e.id===exercise.id?' selected':''}>${esc(e.name)}</option>`).join("")}</select></label>
-        <p class="tr-caption">${esc(exercise.muscle)} / ${esc(historyNote(exerciseSessions,model.range))}</p>
+        <p class="tr-caption">${esc(exercise.muscle)}</p>
         ${sessionGroups.length>1?`<label>Comparison weeks<select data-report-filter="sessionPage">${sessionGroups.map((group,i)=>`<option value="${i}"${i===page?' selected':''}>${esc(groupDateLabel(group))}</option>`).join("")}</select></label>`:""}
+        ${summaryHtml(exerciseSummary)}
         ${weekly?`${allKeys.length>6?`<label>Set positions<select data-report-filter="setPage">${pageOptions(allKeys.length,setPage,6,"Positions")}</select></label>`:""}
         ${setKeys.length?svg(weeklySetChart(weeklySeries,setKeys,width,280),width,280,`${exercise.name}: weight and reps by set, coloured by week`):'<p class="tr-empty">No completed sets in these sessions.</p>'}
-        ${legend(weeklySeries)}<p class="tr-caption">Horizontal axis: set number. Labels show reps; colour identifies the week starting Monday. Separate lines retain each session. A decimal set number identifies a grouped-set section.</p>
-        <details class="tr-insights"><summary>Exact weights and reps</summary>${weeklySeries.map(s=>`<p class="tr-caption"><strong style="color:${s.color}">${esc(s.name)}</strong><br>${s.points.map(p=>`Set ${esc(p.label)}: ${fmt(p.weight)} kg x ${fmt(p.reps)}`).join("<br>")||"No completed sets"}</p>`).join("")}</details>`:
+        ${legend(weeklySeries)}${exactTableHtml(weeklySeries,setKeys)}`:
         `<div class="tr-charts"><div>${graph("weight",compare?"Weight (kg) by set":"Top-set weight (kg)")}</div><div>${graph("reps",compare?"Reps":"Reps at that weight")}</div></div>
-        ${compare?`<p class="tr-caption">Weight/reps horizontal axis: set number. Matching values overlap.</p>${legend(comparisons.map((s,i)=>({name:sessionLabel(s),color:s.color,dash:i<comparisons.length-1?1:0})))}`:""}
+        ${compare?legend(compareSeries):""}
         <div class="tr-set-chart">${svg(completedSetBars(comparisons,width,150),width,150,`${exercise.name}: completed sets per session`)}</div>
-        <p class="tr-caption">${compare?"Grouped sets plot their first part.":"Trends pair weight and reps from the same top completed straight set. Grouped sets are excluded from this trend."} All recorded parts are available in the full set log.</p>`}
-        ${review?.exercise.find(i=>i.exercise===exercise.id)?`<ul class="tr-review">${itemHtml(review.exercise.find(i=>i.exercise===exercise.id))}</ul>`:""}`:'<p class="tr-empty">No exercise sets recorded in this period.</p>'}
+        ${exactTableHtml(weeklySeries.map((s,i)=>({...s,name:sessionLabel(comparisons[i]),color:comparisons[i].color})),allKeys)}`}
+        <p class="tr-takeaway"><strong>Takeaway</strong>${esc(exerciseSummary.takeaway)}</p>`:'<p class="tr-empty">No exercise sets recorded in this period.</p>'}
       </section>
       <section class="tr-section"><h4>Training review</h4>
         ${review?.body.length?`<ul class="tr-review">${review.body.map(itemHtml).join("")}</ul>`:""}
         ${review?.exercise.length?`<details class="tr-insights"><summary>Lift progress at a glance / ${review.exercise.length} exercises</summary><ul class="tr-lifts">${review.exercise.map(item=>`<li><strong>${esc(item.title)}</strong><div><span>Previous${item.previous?` / ${short(item.previous.date)}`:""}<b>${liftLabel(item.previous)}</b></span><span>Latest${item.latest?` / ${short(item.latest.date)}`:""}<b>${liftLabel(item.latest)}</b></span></div><small>${focusLabel(item)}</small></li>`).join("")}</ul><p class="tr-caption">Top completed straight sets. Different loads, effort or setup may not be directly comparable.</p></details>`:""}
         ${review?.exercise.length?`<details class="tr-insights"><summary>Weight and set suggestions / ${review.exercise.length} exercises</summary><ul class="tr-review">${review.exercise.map(itemHtml).join("")}</ul></details>`:""}
         ${(review?.quality||[]).map(text=>`<p class="tr-caption">${esc(text)}</p>`).join("")}
-        <p class="tr-caption">${esc(insightCaution)}</p>
-        <a class="tr-source" href="${insightSource}" target="_blank" rel="noopener noreferrer">Training principles: ACSM guidance</a>
       </section>
       <section class="tr-section"><h4>Muscle focus</h4><p class="tr-caption">Primary-muscle working sets. Darker red means more sets.</p>
         <div class="tr-muscles"><div class="tr-figures"><figure>${bodySvg(model.muscles,"front")}<figcaption>Front</figcaption></figure><figure>${bodySvg(model.muscles,"back")}<figcaption>Back</figcaption></figure></div><ol class="tr-muscle-list">${muscleRows.map(([name,count])=>`<li><div><span>${esc(name)}</span><strong>${count}</strong></div><span class="tr-track"><i style="width:${count/max*100}%;background:${heatColor(count,max)}"></i></span></li>`).join("")||'<li>No completed sets</li>'}</ol></div>
         <div class="tr-heat-key"><span>None</span>${heat.map(c=>`<i style="background:${c}"></i>`).join("")}<span>Most</span></div>
-        <p class="tr-caption">Primary-group estimate from exercise names and known plan aliases. Secondary muscles are not counted. Full-body work is listed separately, not spread across the map.</p>
         ${model.unclassified?.length?`<details class="tr-insights"><summary>Needs muscle mapping / ${model.unclassified.length}</summary><ul class="tr-review">${model.unclassified.map(name=>`<li>${esc(name)}</li>`).join("")}</ul><p class="tr-caption">Included in training totals as Other, but not assigned to a body region without a clear exercise name.</p></details>`:""}
       </section>
-      <footer class="tr-section"><p class="tr-caption">${model.partial?`${model.partial} unfinished sets excluded from completed-set counts. `:""}${model.sessions.filter(s=>s.inProgress).length} sessions in progress. ${model.sessions.filter(s=>!s.hasSets).length} sessions without set details. Missing weeks are gaps.</p></footer>
+      <footer class="tr-section"><details class="tr-insights"><summary>Report notes</summary>
+        <p class="tr-caption">${esc(compareNotes)}</p><p class="tr-caption">${esc(graphNotes)}</p>
+        <p class="tr-caption">Trend graphs pair weight and reps from the same top completed straight set. Grouped sets are excluded from trends; session-comparison graphs plot their first part. Exact tables retain every completed part.</p>
+        <p class="tr-caption">${esc(historyNote(model.exercises.flatMap(e=>graphSessions(e,options.includeHistory!==false)),model.range))}</p>
+        <p class="tr-caption">Primary-group estimate from exercise names and known plan aliases. Secondary muscles are not counted. Full-body work is listed separately, not spread across the map.</p>
+        <p class="tr-caption">${esc(insightCaution)}</p><a class="tr-source" href="${insightSource}" target="_blank" rel="noopener noreferrer">Training principles: ACSM guidance</a>
+        <p class="tr-caption">${model.partial?`${model.partial} unfinished sets excluded from completed-set counts. `:""}${model.sessions.filter(s=>s.inProgress).length} sessions in progress. ${model.sessions.filter(s=>!s.hasSets).length} sessions without set details. Missing weeks are gaps.</p>
+      </details></footer>
     </article>`;
   }
 
@@ -547,10 +596,47 @@ const TrainingReport = (() => {
       let bottom=top;
       for(let i=0;i<series.length;i+=2){
         const row=series.slice(i,i+2); let h=0;
-        row.forEach((s,j)=>{const x=36+j*265;line(x, bottom-3,x+16,bottom-3,s.color,2,s.dash);h=Math.max(h,paragraph(s.name,x+23,bottom,228,9,false,muted));});
+        row.forEach((s,j)=>{const x=36+j*265;line(x, bottom-3,x+16,bottom-3,s.stroke||s.color,s.width||2,s.dash);h=Math.max(h,paragraph(legendName(s),x+23,bottom,228,9,false,muted));});
         bottom+=h+6;
       }
       return bottom;
+    }
+    function exerciseSummary(comparison) {
+      text("Top completed straight set",36,y,9,false,muted);y+=18;
+      const columns=[["Last time",comparison.last],["This time / latest shown",comparison.now]];
+      const dateHeight=Math.max(...columns.map(([,s])=>lines(s?s.label:"No earlier included session",247,9).length*13));
+      const valueHeight=Math.max(...columns.map(([,s])=>lines(s?liftLabel(s.top):"Not available",247,16,true).length*20));
+      columns.forEach(([name,s],i)=>{const x=36+i*273;
+        text(name,x,y,10,true,i?palette[0]:ink);
+        paragraph(s?s.label:"No earlier included session",x,y+16,247,9,false,muted);
+        paragraph(s?liftLabel(s.top):"Not available",x,y+dateHeight+23,247,16,true,i?palette[0]:ink);
+        text(s?`${s.count} completed ${s.count===1?"set":"sets"}${s.pending?" / unfinished":""}`:"",x,y+dateHeight+valueHeight+25,9,false,muted);
+      });
+      y+=dateHeight+valueHeight+42;
+    }
+    function exactTable(series,columns,exercise,takeaway="") {
+      if(!columns.length){if(takeaway)note(`Takeaway: ${takeaway}`);return;}
+      const start=195,cell=364/columns.length;
+      const tableHead=()=>{
+        rect(36,y-12,523,25,field);text("Session / kg x reps",44,y+4,9,true);
+        columns.forEach((k,i)=>text(`Set ${k.label}`,start+i*cell+4,y+4,9,true));y+=32;
+      };
+      const continuation=()=>{page("Exercise set details");heading(`${exercise.name} / continued`);};
+      if(y+80>780)continuation();
+      tableHead();
+      for(const [row,s] of series.entries()) {
+        const name=legendName({...s,name:s.name.split(" / week ")[0]});
+        const values=columns.map(k=>{const point=s.points.find(p=>p.key===k.key);return point?`${fmt(point.weight)} x ${fmt(point.reps)}`:"-";});
+        const h=Math.max(28,lines(name,143,9,s.latest).length*13+12,...values.map(v=>lines(v,cell-8,8).length*12+12));
+        const tail=row===series.length-1&&takeaway?lines(`Takeaway: ${takeaway}`,523,9).length*13+22:0;
+        if(y+h+tail>780){continuation();tableHead();}
+        if(s.latest)rect(36,y-10,523,h,"#eff8fc");
+        paragraph(name,44,y,143,9,s.latest,s.color);
+        values.forEach((value,i)=>paragraph(value,start+i*cell+4,y,cell-8,8,s.latest));
+        line(36,y+h-8,559,y+h-8);y+=h;
+      }
+      y+=10;
+      if(takeaway)note(`Takeaway: ${takeaway}`);
     }
     page("Performance brief");heading("Your training, at a glance.");
     [{label:"Sessions",value:model.sessions.length},{label:"Working sets",value:model.sets},{label:"Volume / kg x reps",value:fmt(model.volume)}].forEach((s,i)=>{
@@ -618,20 +704,16 @@ const TrainingReport = (() => {
     }
     review.quality.forEach(note);
     note("Review logged patterns against your plan, technique and recovery. Direct-set counts omit secondary muscles and do not measure growth or recovery.");
-    let reportNotes=[
+    const reportNotes=[
+      compareNotes,
+      graphNotes,
+      "Trend graphs pair weight and reps from the same top completed straight set. Grouped sets are excluded from trends; session-comparison graphs plot their first part. Exact tables retain every completed part. Matching points can overlap; missing sessions are not zero values.",
+      historyNote(model.exercises.flatMap(e=>graphSessions(e,options.includeHistory!==false)),model.range),
       "Load increases require two comparable, completed sessions with saved targets. Suggestions are conditional; your plan and logs are unchanged.",
       `Training principles: ${insightSource}`,
       "Volume = recorded kg x reps, including unfinished parts. Grouped work counts once; warm-ups and unfinished sets are excluded from completed sets. Zero-load bodyweight has no external volume; assisted-machine kg record assistance.",
     ];
     if(model.sessions.some(s=>s.inProgress || !s.hasSets))reportNotes.push(`${model.sessions.filter(s=>s.inProgress).length} session(s) in progress; ${model.sessions.filter(s=>!s.hasSets).length} without set details. Dates use workout dates, not import dates.`);
-    // Keep short method notes together in spare space, rather than creating an orphan page.
-    function writeReportNotes(force=false) {
-      const height=reportNotes.reduce((total,value)=>total+lines(value,523,9).length*13+8,0);
-      if(!force && y+height>782)return;
-      reportNotes.forEach(note);reportNotes=[];
-    }
-    writeReportNotes();
-
     const compare=options.graphMode==="compare";
     const groupedExercises=[...model.exercises].sort((a,b)=>bodyParts.indexOf(a.muscle)-bodyParts.indexOf(b.muscle)||a.name.localeCompare(b.name));
     for(const exercise of groupedExercises){
@@ -641,64 +723,48 @@ const TrainingReport = (() => {
         for(let groupIndex=0;groupIndex<groups.length;groupIndex++) {
           const sessions=groups[groupIndex],series=weeklySetSeries(sessions),keys=weeklySetKeys(series),parts=keys.length?batch(keys,6):[[]];
           for(let partIndex=0;partIndex<parts.length;partIndex++) {
-            const columns=parts[partIndex];
+            const columns=parts[partIndex],summary=exerciseComparison(sessions,exerciseSessions,exercise.name);
             page("Weekly set comparison");heading(`${exercise.name}${groupIndex||partIndex?" / continued":""}`);
             note(`${exercise.muscle} / ${groupDateLabel(sessions)} / ${sessions.length} session(s) / ${sessions.reduce((sum,s)=>sum+s.sets.filter(set=>set.complete).length,0)} completed working sets${parts.length>1?` / set positions ${partIndex*6+1}-${partIndex*6+columns.length}`:""}`);
-            note(historyNote(sessions,model.range));
-            if(columns.length){plotAt(weeklySetChart(series,columns,523,245),36,y);y+=259;}
+            exerciseSummary(summary);
+            if(columns.length){plotAt(weeklySetChart(series,columns,523,210),36,y);y+=224;}
             else note("No completed sets in these sessions.");
             for(const rows of batch(series,2)) {
-              const h=Math.max(...rows.map(s=>lines(s.name,228,9).length*13+6));
+              const h=Math.max(...rows.map(s=>lines(legendName(s),228,9).length*13+6));
               if(y+h>750){page("Weekly set comparison");heading(`${exercise.name} / continued`);}
               y=legends(rows,y);
             }
             y+=12;
-            if(columns.length){
-              const start=195,cell=364/columns.length;
-              const tableHead=()=>{rect(36,y-12,523,25,field);text("Session / kg x reps",44,y+4,9,true);columns.forEach((k,i)=>text(`Set ${k.label}`,start+i*cell+4,y+4,9,true));y+=32;};
-              if(y+80>780){page("Weekly set comparison");heading(`${exercise.name} / continued`);}
-              tableHead();
-              for(const s of series){
-                const h=Math.max(26,lines(s.name.split(" / week ")[0],143,9).length*13+10);
-                if(y+h>780){page("Weekly set comparison");heading(`${exercise.name} / continued`);tableHead();}
-                paragraph(s.name.split(" / week ")[0],44,y,143,9,false,s.color);
-                columns.forEach((k,i)=>{const point=s.points.find(p=>p.key===k.key);text(point?`${fmt(point.weight)} x ${fmt(point.reps)}`:"-",start+i*cell+4,y,8);});
-                line(36,y+h-8,559,y+h-8);y+=h;
-              }
-              y+=10;
-            }
-            note(`Horizontal axis: set number. Weight is the vertical scale; ${series.length<=8?"point labels show reps":"reps are in the exact-values table"}. Colours identify weeks starting Monday; dated sessions within a week stay together. Decimal set numbers are grouped-set sections. Only completed sets are plotted.`);
-            const suggestion=groupIndex===groups.length-1 && partIndex===parts.length-1 && review.exercise.find(item=>item.exercise===exercise.id);
-            if(suggestion)note(suggestion.detail);
-            writeReportNotes();
+            exactTable(series,columns,exercise,partIndex===parts.length-1?summary.takeaway:"");
           }
         }
         continue;
       }
       const groups=exerciseWeekGroups(exerciseSessions,compare?3:12);
       for(let groupIndex=0;groupIndex<groups.length;groupIndex++){
-        const sessions=groups[groupIndex],latest=topSet(sessions.at(-1)),first=topSet(sessions[0]);
+        const sessions=groups[groupIndex],summary=exerciseComparison(sessions,exerciseSessions,exercise.name);
         page(compare?"Session comparison":"Exercise progress");heading(`${exercise.name}${groupIndex?" / continued":""}`);
         note(`${exercise.muscle} / ${sessions.length} session(s) / ${rangeDate(model.range,sessions[0].date)} - ${rangeDate(model.range,sessions.at(-1).date)}`);
-        note(historyNote(sessions,model.range));
-        const stats=[{label:"Latest top set",value:latest?`${fmt(latest.weight)} kg x ${fmt(latest.reps)}`:"No straight set"},{label:"Top-set load change",value:latest&&first&&sessions.length>1?`${latest.weight-first.weight>=0?"+":""}${fmt(latest.weight-first.weight)} kg`:"Baseline"},{label:"Working sets shown",value:String(sessions.reduce((sum,s)=>sum+s.sets.filter(set=>set.complete).length,0))}];
-        stats.forEach((s,i)=>{const x=36+i*178; text(s.label,x,y,9,false,muted);text(s.value,x,y+24,15,true);});y+=49;
-        const count=compare?Math.max(...sessions.map(s=>s.sets.length)):1;
+        exerciseSummary(summary);
+        const styles=emphasize(sessions.map((s,i)=>({name:sessionLabel(s),color:s.color,dash:i<sessions.length-1?1:0})));
+        const count=compare?Math.max(...sessions.flatMap(s=>s.sets.map(set=>set.number))):1;
         for(let offset=0;offset<count;offset+=12){
           if(offset){page("Session comparison");heading(exercise.name);}
           const labels=compare?Array.from({length:Math.min(12,count-offset)},(_,i)=>String(offset+i+1)):sessions.map(s=>s.chartLabel);
           for(const [column,field] of ["weight","reps"].entries()){
-            const series=compare?sessions.map((s,i)=>({name:sessionLabel(s),color:s.color,dash:i<sessions.length-1?1:0,values:labels.map((_,j)=>s.sets[offset+j]?.[field]??null)})):[{name:field,color:field==="weight"?palette[0]:palette[1],values:sessions.map(s=>topSet(s)?.[field]??null)}];
+            const series=compare?styles.map((s,i)=>({...s,values:labels.map((_,j)=>sessions[i].sets.find(set=>set.number===offset+j+1&&set.complete)?.[field]??null)})):[{name:field,color:field==="weight"?palette[0]:palette[1],stroke:fade(field==="weight"?palette[0]:palette[1]),width:1.3,radius:2.4,highlightLast:true,values:sessions.map(s=>topSet(s)?.[field]??null)}];
             chartAt(series,labels,field==="weight"?(compare?"Weight (kg) by set":"Top-set weight (kg)"):(compare?"Reps by set":"Reps at that weight"),36+column*273,y,250,170,compare?[]:sessions.map(s=>s.date));
           }
           y+=184;
-          if(compare)y=legends(sessions.map((s,i)=>({name:sessionLabel(s),color:s.color,dash:i<sessions.length-1?1:0})),y)+8;
-          if(!offset){plotAt(completedSetBars(sessions,523,130),36,y);y+=144;}
+          if(compare)for(const rows of batch(styles,2)) {
+            const h=Math.max(...rows.map(s=>lines(legendName(s),228,9).length*13+6));
+            if(y+h>760){page("Session comparison");heading(`${exercise.name} / continued`);}
+            y=legends(rows,y)+8;
+          }
+          if(!offset){if(y+144>780){page("Exercise progress");heading(`${exercise.name} / continued`);}plotAt(completedSetBars(sessions,523,130),36,y);y+=144;}
         }
-        note(compare?"Set number on the horizontal axis. Grouped sets plot their first part. Matching points overlap.":"Weight and reps come from the same top completed straight set. Date spacing reflects session dates. Grouped sets are excluded from this trend. A load change alone is not a strength score.");
-        const suggestion=groupIndex===groups.length-1 && review.exercise.find(item=>item.exercise===exercise.id);
-        if(suggestion){if(y+lines(suggestion.detail,523,9).length*13+30>782)page("Exercise review");note(suggestion.detail);}
-        writeReportNotes();
+        const series=weeklySetSeries(sessions).map((s,i)=>({...s,name:sessionLabel(sessions[i]),color:sessions[i].color})),keys=weeklySetKeys(series),parts=keys.length?batch(keys,6):[[]];
+        parts.forEach((columns,i)=>exactTable(series,columns,exercise,i===parts.length-1?summary.takeaway:""));
       }
     }
     if(options.includeSets!==false && model.exercises.length){
@@ -716,10 +782,13 @@ const TrainingReport = (() => {
         y+=20;
       }
     }
-    writeReportNotes(true);
+    if(review.exercise.length){page("Exercise guidance");heading("Weight and set suggestions");review.exercise.forEach(reviewItem);}
+    const notesHeight=36+reportNotes.reduce((total,value)=>total+lines(value,523,9).length*13+8,0);
+    if(y+notesHeight>782)page("Report notes");else y+=12;
+    heading("How to read this report");reportNotes.forEach(note);
     const pages=doc.getPages();pages.forEach((page,i)=>{p=page;line(36,803,559,803);text("Just.Train / Personal training report",36,819,8,false,muted);text(`${i+1} / ${pages.length}`,559,819,8,false,muted,"end");});
     return new Blob([await doc.save()],{type:"application/pdf"});
   }
-  return {range,build,preview,pdf,muscle,chart,heatColor,sessionSeries,weeklyBars,repRange,comparisonGroups,exerciseWeekGroups,bodyParts,graphSessions,completedSetBars,weeklySetSeries,weeklySetKeys,weeklySetChart};
+  return {range,build,preview,pdf,muscle,chart,heatColor,sessionSeries,weeklyBars,repRange,comparisonGroups,exerciseWeekGroups,exerciseComparison,bodyParts,graphSessions,completedSetBars,weeklySetSeries,weeklySetKeys,weeklySetChart};
 })();
 if (typeof module !== "undefined") module.exports = TrainingReport;
