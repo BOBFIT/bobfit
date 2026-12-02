@@ -1,6 +1,6 @@
 Just.Train website
 
-Training reports (update 139):
+Training reports (update 143):
 Settings > Training Report offers Daily, Weekly (Monday-Sunday), Monthly and
 Custom dates. The Performance Brief includes weekly stacked volume by split,
 paired weight/reps trends for every exercise, and a front/back primary-muscle
@@ -12,7 +12,7 @@ The report uses saved sessions and in-progress workout logs. Grouped sets count
 once; all parts contribute to volume. Warm-ups and unfinished sets do not count
 as completed working sets. Trends pair weight and reps from a completed straight
 set; grouped work remains in the exact set log. Compare sessions shows three
-sessions at a time and plots the first part of grouped sets. The full set log
+sessions at a time (two when balancing PDF pages) and plots the first part of grouped sets. The full set log
 can be excluded from the PDF for a shorter summary.
 Training review highlights direct-muscle coverage and target-set gaps across
 recorded sessions. It prefers saved session targets and labels current-plan
@@ -20,6 +20,45 @@ references for older imports. Missing entries are not assumed to be missed work.
 Load suggestions require two comparable completed sessions with saved targets.
 Suggestions are conditional and never change your plan, weights or saved data.
 Long reports paginate charts and legends instead of shrinking the text.
+Muscle matching covers the built-in plan, Motra catalogue and known aliases,
+including shortened original names. Adductors, forearms and traps have their
+own map regions. Full-body work is listed separately. Genuinely unclear names
+are listed under Needs muscle mapping, not guessed or removed from totals.
+The report compares finished sessions, training days, completed working sets
+and their volume against the previous period. In-progress periods compare the
+same elapsed days; unequal months compare through their shared day number.
+Missing previous logs do not generate a misleading percentage improvement.
+A lift-progress table pairs previous/latest top-set weights and reps, with dates
+and a concise next focus. These are records, not automatic strength scores.
+Body part filters the whole report, including totals and previous-period
+comparisons. Exercise pages are grouped by primary muscle in the PDF.
+Weekly sets is the default exercise graph: a single weight-by-set plot with rep
+labels on each point and a stable colour per Monday-starting week. Individual
+sessions are not averaged together. Grouped-set sections retain their exact
+weights and reps. Warm-ups and unfinished sets are not plotted in this view.
+Repeat sessions of the same exercise stay in one exercise section, including
+when logged on different workout splits. Chart groups keep Monday-Sunday weeks
+intact instead of separating visits to balance page sizes. Dates and session
+numbers distinguish visits; solid/dashed lines distinguish repeat visits in the
+same week. Long sections are marked continued, not treated as new exercises.
+Charts normally show up to four sessions and six set positions, extending the
+session group when needed to keep a week together. Very busy weeks keep reps in
+the exact-values table to avoid overlapping point labels. Values are not averaged.
+The previous paired weight/reps trends and session comparison remain available.
+Graph history includes up to three earlier completed sessions of the same
+exercise, even outside the selected dates. Turn this off with the graph-history
+checkbox. Earlier sessions are labelled as prior context and do not inflate
+report totals, muscle counts or the selected-period full set log. Warm-ups,
+unfinished sets and unfinished sessions are excluded from earlier history.
+Different exercises are not combined solely because they share a muscle group.
+Existing name/alias matching is preserved. Report creation does not send any
+information to Gemini or other AI services automatically.
+Share PDF opens the native Android app chooser. In supported browsers, the first
+tap prepares the PDF and Choose app opens sharing from a fresh tap. Choose Gemini
+if it accepts PDFs on your phone, or any other compatible app. This does not
+select or post into a named Gemini chat. The receiving app controls conversation
+selection. When file sharing is unavailable, the PDF downloads for attachment.
+Sharing is manual, uses no AI API key, and configures no billing or paid service.
 The PDF library is bundled locally (pdf-lib 1.17.1, MIT license in vendor/).
 Upload the entire folder, including vendor/ and assets/, when updating the site.
 

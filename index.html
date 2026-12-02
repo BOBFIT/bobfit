@@ -12,7 +12,7 @@
     <link rel="apple-touch-icon" href="assets/icon.png" />
     <link rel="manifest" href="manifest.webmanifest" />
     <link rel="stylesheet" href="styles.css?v=138" />
-    <link rel="stylesheet" href="training-report.css?v=138" />
+    <link rel="stylesheet" href="training-report.css?v=143" />
   </head>
   <body class="auth-locked">
     <section id="auth-gate" class="auth-gate" aria-live="polite">
@@ -551,12 +551,16 @@
                 <label data-report-date="to" hidden>To<input name="to" type="date" disabled required></label>
               </div>
               <p id="training-report-range" class="tr-range"></p>
+              <label class="tr-body-part">Body part<select name="bodyPart"><option value="">All body parts</option></select></label>
               <fieldset class="tr-period tr-graph-mode"><legend>Exercise graphs</legend>
-                <label><input type="radio" name="graphStyle" value="trend" checked><span>Progress over time</span></label>
+                <label><input type="radio" name="graphStyle" value="weekly-sets" checked><span>Weekly sets</span></label>
+                <label><input type="radio" name="graphStyle" value="trend"><span>Progress over time</span></label>
                 <label><input type="radio" name="graphStyle" value="compare"><span>Compare sessions</span></label>
               </fieldset>
               <label class="tr-option"><input type="checkbox" name="includeSets" checked>Include full set log</label>
+              <label class="tr-option"><input type="checkbox" name="includeHistory" checked>Show up to 3 earlier sessions on graphs</label>
               <button id="weekly-report-button" class="primary wide-button" type="submit">Download PDF report</button>
+              <button id="share-report-button" class="secondary wide-button tr-share" type="button"><span aria-hidden="true">&#8599;</span> <span data-share-label>Share PDF</span></button>
               <p id="training-report-status" class="import-status" role="status" aria-live="polite"></p>
             </form>
             <div id="training-report-preview"></div>
@@ -593,7 +597,7 @@
     </nav>
 
     <script src="workout-flow.js?v=138"></script>
-    <script src="training-report.js?v=138"></script>
+    <script src="training-report.js?v=143"></script>
     <script src="app.js?v=138"></script>
     <script>
       if ("serviceWorker" in navigator) {

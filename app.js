@@ -6229,8 +6229,9 @@ function exportWeeklyReport() {
   return exportTrainingReport();
 }
 
-const trainingReportView = { exercise: "", sessionPage: 0, weekPage: 0, splitPage: 0 };
+const trainingReportView = { exercise: "", sessionPage: 0, setPage: 0, weekPage: 0, splitPage: 0 };
 let trainingReportBusy = false;
+let preparedReportShare = null;
 let reportLibraryPromise = null;
 function trainingReportRange() {
   const form = $("#training-report-form");
@@ -6245,7 +6246,9 @@ function trainingReportModel(range) {
     sessions.push({ ...draft, date, inProgress: true, name: splitTitle(draft.split) });
   }
   return TrainingReport.build(sessions, range, {
+    bodyPart: $("#training-report-form")?.elements.bodyPart?.value || "",
     match: exerciseNamesMatch,
+    canonical: motraExerciseName,
     display: originalExerciseDisplayName,
     split: split => split && state.workoutTemplates?.[split] ? splitTitle(split) : "",
     today: todayKey(),
@@ -6277,7 +6280,7 @@ function renderTrainingReport(force = false) {
     if (force || $("#training-report-panel").open) {
       const model = trainingReportModel(range);
       const width = Math.max(260, (host.clientWidth || 392) - 32);
-      host.innerHTML = TrainingReport.preview(model, { ...trainingReportView, width, graphMode: form.elements.graphStyle.value });
+      host.innerHTML = TrainingReport.preview(model, { ...trainingReportView, width, graphMode: form.elements.graphStyle.value, includeHistory: form.elements.includeHistory.checked });
     } else host.replaceChildren();
   } catch (error) {
     $("#training-report-range").textContent = error.message;
@@ -6308,30 +6311,90 @@ async function exportTrainingReport(event) {
   try {
     const range = trainingReportRange();
     const model = trainingReportModel(range);
-    trainingReportBusy = true; button.disabled = true;
+    trainingReportBusy = true; button.disabled = true; $("#share-report-button").disabled = true;
     status.textContent = "Preparing your PDF report...";
     await loadTrainingReportLibrary();
     const form = $("#training-report-form");
-    const blob = await TrainingReport.pdf(model, window.JustTrainReportLogo, window.PDFLib, { graphMode: form.elements.graphStyle.value, includeSets: form.elements.includeSets.checked });
-    downloadBlob(`${BACKUP_PREFIX}-training-report-${range.mode}-${range.start}-to-${range.end}.pdf`, blob);
+    const blob = await TrainingReport.pdf(model, window.JustTrainReportLogo, window.PDFLib, { graphMode: form.elements.graphStyle.value, includeSets: form.elements.includeSets.checked, includeHistory: form.elements.includeHistory.checked });
+    downloadBlob(`${BACKUP_PREFIX}-training-report-${range.mode}-${range.start}-to-${range.end}${model.bodyPart?`-${slug(model.bodyPart)}`:""}.pdf`, blob);
     status.textContent = "Report downloaded. Check Downloads on your phone.";
     flashSaved(button);
   } catch (error) {
     status.textContent = error.message || "The report could not be created. Your saved data has not changed.";
   } finally {
-    trainingReportBusy = false; button.disabled = false;
+    trainingReportBusy = false; button.disabled = false; $("#share-report-button").disabled = false;
+  }
+}
+function resetReportShare() {
+  preparedReportShare = null;
+  $("#share-report-button [data-share-label]").textContent = "Share PDF";
+}
+async function shareTrainingReport() {
+  if (trainingReportBusy) return;
+  const status = $("#training-report-status"), button = $("#share-report-button");
+  try {
+    const range = trainingReportRange(), model = trainingReportModel(range), form = $("#training-report-form");
+    const options = { graphMode: form.elements.graphStyle.value, includeSets: form.elements.includeSets.checked, includeHistory: form.elements.includeHistory.checked };
+    // Recheck the data and account at the second tap; never share a stale user's file.
+    const signature = JSON.stringify([cloudUser?.id || "", model, options]);
+    if (preparedReportShare?.signature !== signature) resetReportShare();
+    trainingReportBusy = true; button.disabled = true; $("#weekly-report-button").disabled = true;
+    if (preparedReportShare) {
+      const file = preparedReportShare.file;
+      if (!navigator.share || !navigator.canShare?.({ files: [file] })) {
+        downloadBlob(file.name, file);
+        status.textContent = "File sharing is unavailable here. PDF downloaded; attach it in Gemini or another app.";
+      } else {
+        // No asynchronous work before this call: browsers require a fresh tap.
+        await navigator.share({ files: [file], title: "Just.Train training report" });
+        status.textContent = "Returned from the app chooser. Delivery is handled by the app you selected.";
+      }
+      resetReportShare();
+      return;
+    }
+    status.textContent = "Preparing your PDF for sharing...";
+    await loadTrainingReportLibrary();
+    const blob = await TrainingReport.pdf(model, window.JustTrainReportLogo, window.PDFLib, options);
+    if (signature !== JSON.stringify([cloudUser?.id || "", trainingReportModel(trainingReportRange()), {
+      graphMode: form.elements.graphStyle.value, includeSets: form.elements.includeSets.checked, includeHistory: form.elements.includeHistory.checked,
+    }])) throw Error("Your report changed while preparing. Tap Share PDF again for the latest data.");
+    const name = `${BACKUP_PREFIX}-training-report-${range.mode}-${range.start}-to-${range.end}${model.bodyPart?`-${slug(model.bodyPart)}`:""}.pdf`;
+    if (window.JustTrainAndroid?.sharePdf) {
+      const encoded = await new Promise((resolve,reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(",")[1]); reader.onerror = () => reject(Error("Could not prepare the file for sharing.")); reader.readAsDataURL(blob); });
+      if (signature !== JSON.stringify([cloudUser?.id || "", trainingReportModel(trainingReportRange()), options])) throw Error("Your report changed. Tap Share PDF again.");
+      if (!window.JustTrainAndroid.sharePdf(name, encoded)) throw Error("Could not open sharing. Use Download PDF report instead.");
+      status.textContent = "Choose Gemini or another app in the app chooser. Select the conversation inside that app if offered.";
+    } else {
+      const file = new File([blob], name, { type: "application/pdf" });
+      if (!navigator.share || !navigator.canShare?.({files:[file]})) {
+        downloadBlob(name, blob);
+        status.textContent = "File sharing is unavailable here. PDF downloaded; attach it in Gemini or another app.";
+      } else {
+        preparedReportShare = { signature, file };
+        button.querySelector("[data-share-label]").textContent = "Choose app";
+        status.textContent = "PDF ready. Tap Choose app, then select Gemini or another app. Conversation choices depend on that app.";
+      }
+    }
+  } catch (error) {
+    if (error.name === "AbortError") status.textContent = "Sharing cancelled. Your report is ready to share again.";
+    else { resetReportShare(); status.textContent = error.message || "Sharing failed. Download the PDF and attach it instead."; }
+  } finally {
+    trainingReportBusy = false; button.disabled = false; $("#weekly-report-button").disabled = false;
   }
 }
 function bindTrainingReport() {
   const form = $("#training-report-form");
   if (!form || typeof TrainingReport === "undefined") return;
+  form.elements.bodyPart.replaceChildren(new Option("All body parts",""), ...TrainingReport.bodyParts.map(part=>new Option(part==="Other"?"Unclassified":part,part)));
   form.elements.date.value = todayKey();
   form.elements.month.value = todayKey().slice(0, 7);
   form.elements.from.value = dayKey(startOfWeek());
   form.elements.to.value = todayKey();
   form.addEventListener("submit", exportTrainingReport);
+  $("#share-report-button").addEventListener("click", shareTrainingReport);
   form.addEventListener("change", () => {
-    Object.assign(trainingReportView, { sessionPage: 0, weekPage: 0, splitPage: 0 });
+    Object.assign(trainingReportView, { sessionPage: 0, setPage: 0, weekPage: 0, splitPage: 0 });
+    resetReportShare();
     $("#training-report-status").textContent = "";
     renderTrainingReport(true);
   });
@@ -6341,6 +6404,7 @@ function bindTrainingReport() {
     if (!field) return;
     trainingReportView[field] = field === "exercise" ? event.target.value : Number(event.target.value);
     if (field === "exercise") trainingReportView.sessionPage = 0;
+    if (field === "exercise" || field === "sessionPage") trainingReportView.setPage = 0;
     renderTrainingReport(true);
     $("#training-report-preview").querySelector(`[data-report-filter="${field}"]`)?.focus({ preventScroll: true });
   });
