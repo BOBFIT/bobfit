@@ -534,6 +534,10 @@ let restTimerStartedAt = 0;
 let restTimerDurationSeconds = 0;
 let restTimerContext = { exerciseName: "", nextName: "", targetLabel: "" };
 let restTimerInterval = 0;
+let workoutHandoff = null;
+let workoutHandoffCloseTimer = 0;
+let workoutHandoffAudio = null;
+const workoutHandoffSeen = new Set();
 let calendarScrollTimer = 0;
 const tabCloseTimers = new WeakMap();
 const openExerciseCards = new Set();
@@ -1735,7 +1739,8 @@ function closeTabSmooth(panel) {
   }, 520));
 }
 function save(options = {}) {
-  try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch {}
+  let locallySaved = true;
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch { locallySaved = false; }
   if (!options.silent) {
     const syncReady = cloudAutoSyncReady();
     setSaveStatus(syncReady ? "Syncing" : "Saved", syncReady ? "syncing" : "local", syncReady ? "Cloud queued" : "Device saved");
@@ -1753,6 +1758,7 @@ function save(options = {}) {
     } catch {} finally { db?.close?.(); }
     renderSummary();
   }, 120);
+  return locallySaved;
 }
 
 function render() {
@@ -2666,6 +2672,94 @@ function restTimerLabel() {
   const secs = String(left % 60).padStart(2, "0");
   return `${mins}:${secs}`;
 }
+function dismissWorkoutHandoff(animate = true) {
+  workoutHandoff = null;
+  clearTimeout(workoutHandoffCloseTimer);
+  const panel = $("#workout-handoff");
+  const remove = () => { panel?.remove(); document.body.classList.remove("workout-handoff-visible"); };
+  if (!animate || !panel || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) { remove(); return; }
+  panel.classList.add("handoff-closing");
+  workoutHandoffCloseTimer = setTimeout(remove, 280);
+}
+function validateWorkoutHandoff() {
+  if (!workoutHandoff) return;
+  const draft = state.workoutDrafts?.[workoutHandoff.key];
+  const from = draft?.exerciseLogs?.find(log => log.exerciseId === workoutHandoff.fromId);
+  const next = draft?.exerciseLogs?.find(log => log.exerciseId === workoutHandoff.nextId);
+  if (document.body.classList.contains("auth-locked") || workoutHandoff.userId !== (cloudUser?.id || "local") || draft?.id !== workoutHandoff.draftId || workoutHandoff.date !== todayKey() || !from || exerciseLogStatus(from).status !== "complete" || (workoutHandoff.nextId && (!next || exerciseLogStatus(next).status === "complete"))) dismissWorkoutHandoff(false);
+}
+function updateWorkoutHandoffRest(nativeEnd) {
+  validateWorkoutHandoff();
+  if (!workoutHandoff) return;
+  if (workoutHandoff.native && Number.isFinite(nativeEnd)) workoutHandoff.restEnd = nativeEnd;
+  const end = workoutHandoff.native ? workoutHandoff.restEnd : restTimerEndAt;
+  const seconds = Math.max(0, Math.ceil((end - Date.now()) / 1000));
+  const status = $("#workout-handoff-rest");
+  if (status) status.textContent = !workoutHandoff.nextId ? "Review and save your workout" : seconds ? `Rest ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}` : "Ready when you are";
+}
+function playWorkoutHandoffSound(payload) {
+  if (window.JustTrainAndroid?.notifyExerciseComplete) {
+    try { window.JustTrainAndroid.notifyExerciseComplete(JSON.stringify(payload)); } catch {}
+    return;
+  }
+  if (document.hidden) return;
+  try {
+    const Audio = window.AudioContext || window.webkitAudioContext;
+    if (!Audio) return;
+    workoutHandoffAudio ||= new Audio();
+    const context = workoutHandoffAudio;
+    context.resume().then(() => {
+      if (document.hidden || workoutHandoff?.eventId !== payload.eventId) return;
+      [660, 880].forEach((frequency, i) => {
+        const oscillator = context.createOscillator(), gain = context.createGain(), time = context.currentTime + i * .17;
+        oscillator.type = "sine"; oscillator.frequency.value = frequency;
+        gain.gain.setValueAtTime(0, time); gain.gain.linearRampToValueAtTime(.07, time + .015); gain.gain.exponentialRampToValueAtTime(.0001, time + .24);
+        oscillator.connect(gain); gain.connect(context.destination); oscillator.start(time); oscillator.stop(time + .25);
+        oscillator.onended = () => { oscillator.disconnect(); gain.disconnect(); };
+      });
+    }).catch(() => {});
+  } catch {}
+}
+function showWorkoutHandoff(draft, from, next, options = {}) {
+  const date = options.date || todayKey(), key = `${date}:${draft.split}`;
+  if (document.body.classList.contains("auth-locked") || date !== todayKey() || state.workoutDrafts?.[key]?.id !== draft.id || exerciseLogStatus(from).status !== "complete") return;
+  const eventId = options.eventId || uid(), userId = cloudUser?.id || "local", seen = `${userId}:${eventId}`;
+  if (workoutHandoffSeen.has(seen)) return;
+  workoutHandoffSeen.add(seen);
+  if (workoutHandoffSeen.size > 80) workoutHandoffSeen.delete(workoutHandoffSeen.values().next().value);
+  dismissWorkoutHandoff(false);
+  const history = next ? latestExerciseSets(next.name, draft.startedAt) : null;
+  const defaults = next ? smartSetDefaults(next, history) : null;
+  const targets = next ? workingSetTargets(next) : [];
+  const target = next ? getTarget(targets, nextTargetId(targets, next.sets || [])) : null;
+  const guide = next ? activeSetGuide(next, target) : null;
+  const targetLabel = target ? `${target.label}${guide ? ` / Part ${guide.index + 1}: ${guide.step?.label || ""}` : ""}` : "";
+  const previous = defaults?.previousSet?.sections?.[guide?.index || 0] || defaults?.previousSet;
+  const previousLabel = previous ? `${fmtWeight(previous.weightKg)} kg x ${fmt(previous.reps)}` : "No previous set logged";
+  workoutHandoff = { eventId, userId, key, date, draftId: draft.id, fromId: from.exerciseId, nextId: next?.exerciseId || "", native: Boolean(options.native), restEnd: options.restEnd || 0 };
+  const panel = document.createElement("section");
+  panel.id = "workout-handoff"; panel.className = "workout-handoff";
+  panel.setAttribute("aria-label", next ? "Next exercise" : "Workout complete");
+  panel.innerHTML = `<div class="handoff-heading"><span>${next ? "Next exercise" : "Workout complete"}</span><button class="handoff-dismiss" type="button" aria-label="Dismiss workout handoff">&times;</button></div>
+    <div role="status" aria-live="polite"><h2>${escapeHtml(next?.name || "All planned sets complete")}</h2>
+    ${next ? `<p class="handoff-target">Set ${defaults.setNumber} of ${targets.length} / Target: ${escapeHtml(targetLabel.replace(/^Set\s*\d+\s*:\s*/i, ""))}</p><p class="handoff-previous">Previous: <strong>${escapeHtml(previousLabel)}</strong></p>` : `<p class="handoff-previous">${draft.exerciseLogs.length} exercises completed</p>`}</div>
+    <div class="handoff-actions"><span id="workout-handoff-rest"></span><button class="primary handoff-open" type="button">${next ? "Open exercise &rarr;" : "Review workout &rarr;"}</button></div>`;
+  panel.querySelector(".handoff-dismiss").addEventListener("click", () => dismissWorkoutHandoff());
+  panel.querySelector(".handoff-open").addEventListener("click", () => {
+    validateWorkoutHandoff();
+    if (!workoutHandoff) return;
+    dismissWorkoutHandoff(false);
+    state.settings.selectedSplit = draft.split; state.settings.selectedSplitDate = date;
+    setView("log", { persist: false }); renderLog();
+    const logPanel = $("#view-log > .drop-panel"); if (logPanel) logPanel.open = true;
+    if (next) openWorkoutExercise(next.exerciseId);
+    else $("#workout-form button[type='submit']")?.scrollIntoView({ behavior: "smooth", block: "center" });
+  });
+  panel.addEventListener("keydown", event => { if (event.key === "Escape") dismissWorkoutHandoff(); });
+  document.body.appendChild(panel); document.body.classList.add("workout-handoff-visible");
+  updateWorkoutHandoffRest();
+  if (options.sound !== false) playWorkoutHandoffSound({ eventId, title: next ? `Next: ${next.name}` : "Workout complete", detail: next ? `Target: ${targetLabel}\nPrevious: ${previousLabel}` : "All planned sets complete. Open Just.Train to review and save." });
+}
 function restDurationLabel(seconds = 0) {
   const value = Math.max(0, Math.round(Number(seconds) || 0));
   if (value >= 60) {
@@ -2948,6 +3042,7 @@ function stickyWorkoutFooterHtml(draft, logs = []) {
   </div>`;
 }
 function renderStickyWorkoutFooter() {
+  updateWorkoutHandoffRest();
   let footer = $("#workout-sticky-footer");
   const isLog = activeViewName() === "log";
   const draft = isLog ? ensureDraft(selectedSplit()) : null;
@@ -3135,6 +3230,7 @@ function focusWorkoutHtml(draft, logs = []) {
   </div>`;
 }
 function renderWorkoutEditor() {
+  validateWorkoutHandoff();
   const split = selectedSplit();
   const draft = ensureDraft(split);
   const logs = draft.exerciseLogs || [];
@@ -4536,6 +4632,7 @@ function setMasterActionStatus(message = "", isError = false) {
   el.classList.toggle("error", Boolean(isError));
 }
 function setAuthLocked(locked = true) {
+  if (locked) dismissWorkoutHandoff(false);
   document.body.classList.toggle("auth-locked", Boolean(locked));
   document.body.classList.toggle("auth-ready", !locked);
   if (locked) renderMasterDashboard();
@@ -6738,14 +6835,17 @@ function bind() {
       const partial = log.sets.find(set => set.complete === false);
       if (partial && partial.targetId !== selectedTarget?.id) { showAppToast("Finish the current set's parts first.", "rest"); return; }
       let result;
+      const wasComplete = exerciseLogStatus(log).status === "complete";
       try { result = WorkoutFlow.record(log, selectedTarget, { reps, weightKg }, uid(), Date.now()); }
       catch (error) { showAppToast(error.message, "rest"); return; }
       const nextLog = result.complete ? nextGuidedExercise(draft.exerciseLogs, log) : log;
-      const pairedNext = nextLog?.exerciseId === log.supersetWith && loggedSetCount(nextLog) < loggedSetCount(log);
+      const pairedNext = Boolean(nextLog && log.supersetWith && nextLog.exerciseId === log.supersetWith && loggedSetCount(nextLog) < loggedSetCount(log));
       setOpenExerciseCard(nextLog?.exerciseId || log.exerciseId);
-      const restSeconds = startRestTimerForLog(log, selectedTarget, nextLog, pairedNext ? 0 : result.restSeconds);
+      const restSeconds = startRestTimerForLog(log, selectedTarget, nextLog, !nextLog || pairedNext ? 0 : result.restSeconds);
       editingWorkoutSetId = "";
-      save(); renderWorkoutEditor();
+      const locallySaved = save(); renderWorkoutEditor();
+      if (locallySaved === false) { showAppToast("Device save failed. Keep the app open and retry saving.", "rest"); return; }
+      if (!wasComplete && exerciseLogStatus(log).status === "complete") showWorkoutHandoff(draft, log, nextLog);
       if (pairedNext) showAppToast(`Superset: ${nextLog.name}`, "saved");
       else showAppToast(restSeconds ? `Saved. Rest ${restDurationLabel(restSeconds)}` : "Part saved. Next section ready.", "saved");
       return;
@@ -7134,7 +7234,7 @@ function bind() {
     });
     save(); render();
   });
-  $("#split-select").addEventListener("change", (event) => { setTodayPlannedSplit(event.currentTarget.value); save(); renderLog(); renderPlanner(); renderToday(); });
+  $("#split-select").addEventListener("change", (event) => { dismissWorkoutHandoff(false); setTodayPlannedSplit(event.currentTarget.value); save(); renderLog(); renderPlanner(); renderToday(); });
   $("#workout-form").addEventListener("submit", (event) => {
     event.preventDefault();
     const f = event.currentTarget;
@@ -7148,6 +7248,7 @@ function bind() {
     const session = { id: uid(), name: splitTitle(split), type: "strength", split, planTitle: splitTitle(split), exerciseLogs, durationMin: minutes, caloriesBurned: estimateCalories(minutes), createdAt: Date.now() };
     const key = todayKey();
     state.workouts[key] = [session, ...todayWorkouts()];
+    dismissWorkoutHandoff(false);
     delete state.workoutDrafts[`${key}:${split}`];
     state.settings.workoutFocusMode = false;
     clearRestTimer();

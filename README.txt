@@ -1,5 +1,19 @@
 Just.Train website
 
+Next exercise handoff (update 145):
+Finishing an exercise's planned sets shows a compact panel above the bottom
+navigation, with the next exercise, target reps, previous weight/reps and rest
+status. Open exercise moves to its logging controls; the close button dismisses
+the panel. A smooth rise and brief blue glow respect reduced-motion settings.
+The final exercise shows Workout complete with a Review workout button and no
+extra rest countdown. The session still needs to be reviewed and saved.
+The website plays a short chime while open. Android 1.16 uses its Exercise
+complete notification channel, including for sets logged from notifications.
+Notification permission and the phone's sound, mute and Do Not Disturb settings
+control these alerts. Returning to the app can show the recent completion panel
+without replaying its sound. Background browser sound is not guaranteed.
+Set logging, plans, existing history, account separation and sync are preserved.
+
 Training reports (update 144):
 Settings > Training Report offers Daily, Weekly (Monday-Sunday), Monthly and
 Custom dates. The Performance Brief includes weekly stacked volume by split,
